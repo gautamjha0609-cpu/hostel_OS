@@ -908,9 +908,13 @@ const softRefresh = async () => {
   // Settings and modules (the platform admin's changes) normally arrive live; without the live channel, fetch them here
   if (CLOUD && (!Live.up || Date.now() - Store.metaAt > 600e3)) { try { await Store.refreshMeta(); } catch (e) { console.warn(e); } }
 };
+// An app that has been in the background for a while gives its live connection back (free plans allow only 200 at once, and a phone keeps
+// the page alive for hours). Coming back reconnects at once and catches up on anything missed, so nothing is lost and nobody notices.
+let liveIdle = null;
 document.addEventListener('visibilitychange', () => {
+  clearTimeout(liveIdle);
   if (!document.hidden) { Store.wake(); if (typeof Live !== 'undefined') Live.watch(); softRefresh(); if (Store.ctx && Store.ctx.hostelId) { try { runAutomation(); } catch (e) { console.error(e); } } }
-  else Store.flush().catch(() => {});
+  else { Store.flush().catch(() => {}); liveIdle = setTimeout(() => { if (document.hidden && typeof Live !== 'undefined') Live.close(true); }, 90e3); }
 });
 // Self-rescheduling instead of setInterval, so the gap can grow while nothing is happening.
 (function pollLoop() {
