@@ -2044,3 +2044,10 @@ input:not(:placeholder-shown):not([type=file]):not([type=checkbox]):not([type=ra
 .sk-date{display:flex;flex-direction:column;align-items:stretch;gap:2px;min-width:0;flex:1}
 .sk-date input{text-align:left;border:0;background:transparent;min-height:34px;padding:0 4px;font-weight:700}
 .sk-date .dpf{padding:0 4px;justify-content:center;font-size:17px}.sk-date .dpf::after{margin-left:8px}
+
+/* Approvals: three buttons when there is room, two (or one) per row when there is not; a long label shrinks instead of leaving the card */
+.apv-acts{grid-template-columns:repeat(auto-fit,minmax(104px,1fr))}
+.apv-slot{min-width:0}
+.apv-slot .btn{min-width:0;max-width:100%;padding-inline:10px;overflow:hidden;text-overflow:ellipsis}
+.apv-slot .btn span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.mw-head{flex-wrap:wrap;gap:8px}.mw-head .badge{white-space:normal}
