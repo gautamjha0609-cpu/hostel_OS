@@ -3930,6 +3930,12 @@ function leaveProblem(resId, from, to, exceptId = '') {
   return '';
 }
 function onLeave(resId, date) { return Store.all('leave').some(l => l.resId === resId && l.from <= date && l.to >= date); }
+// The cook and the owner are told about every skip and every tiffin the moment a resident asks for it.
+function tellKitchen(resId, date, mealK, what) {
+  const r = resById(resId); if (!r) return;
+  const o = { title: `${t(what === 'Skip' ? 'Meal skipped' : 'Tiffin requested')} · ${r.name}`, body: `${mealName(mealK)} · ${fmtShort(date)} · ${t('Room')} ${roomName(r.roomId)}`, link: 'mess-skips' };
+  try { notify({ to: 'cook', ...o }); notify({ to: 'admin', ...o }); } catch (e) { /* a missed alert must never block the resident */ }
+}
 function toggleSkip(resId, date, mealK, force) {
   const id = skipId(resId, date, mealK), cur = Store.get(id);
   if (!isAdmin() && !beforeCutoff(date, mealK, 'skip')) throw new Error(t('Cut-off time passed for {m}', { m: mealName(mealK) }));
@@ -3939,6 +3945,7 @@ function toggleSkip(resId, date, mealK, force) {
   else Store.put('skip', want ? { id, resId, date, meal: mealK, ts: nowIso() } : { id, resId, date, meal: mealK, status: 'off', ts: nowIso() });
   // skipping means no food at all, so a tiffin for that meal goes with it (a plan tiffin is ignored while the skip stands)
   if (want) { const tf = Store.get(tiffinId(resId, date, mealK)); if (tf) Store.remove(tf.id); }
+  if (want && !isAdmin()) tellKitchen(resId, date, mealK, 'Skip');
   return want;
 }
 // The resident writes ONE short line about how they want their tiffin packed ("3 roti, dry sabzi, no curd");
@@ -3989,10 +3996,12 @@ const tiffinsOnDate = date => meals().flatMap(m => headcount(date, m.k).tiffins)
 // Everyone skipping something on a date, plan or one-off: [{resId, roomId, meal}]
 const skipsOnDate = date => meals().flatMap(m => residents().filter(r => r.food !== false && activeOn(r, date) && !onLeave(r.id, date) && skippedOn(r.id, date, m.k)).map(r => ({ resId: r.id, roomId: r.roomId, meal: m.k, date })));
 function ensureTifRec(resId, date, mealK) { const x = tifRecOf(resId, date, mealK); return x.fromPlan ? Store.put('tiffin', { id: x.id, resId, roomId: x.roomId, date, meal: mealK, note: x.note, status: 'requested', ts: nowIso() }) : x; }
+// Meals the last plan save could not change because their cut-off had already passed (the screen tells the resident)
+const TIF_PINNED = [];
 // Saves the weekly plan. plan / skipPlan: {weekday: [mealKeys]}. Pass undefined to keep what is saved.
 function setTifPlan(resId, plan, skipPlan) {
   const r = resById(resId); if (!r) throw new AppError('Resident not found');
-  const old = tifPlanOf(resId);
+  const old = tifPlanOf(resId); TIF_PINNED.length = 0;
   const clean = src => { const o = {}; for (const d of TIF_PLAN_DAYS) { const ms = [...new Set(((src || {})[d] || []).filter(k => meals().some(m => m.k === k)))]; if (ms.length) o[d] = ms; } return o; };
   const newTif = clean(plan === undefined ? (old || {}).plan : plan), newSkip = clean(skipPlan === undefined ? (old || {}).skipPlan : skipPlan);
   for (const d of Object.keys(newSkip)) if (newTif[d]) { newTif[d] = newTif[d].filter(k => !newSkip[d].includes(k)); if (!newTif[d].length) delete newTif[d]; }   // skip wins
@@ -4000,7 +4009,7 @@ function setTifPlan(resId, plan, skipPlan) {
   for (const d of [today(), addDays(today(), 1), addDays(today(), 2)]) for (const m of meals()) {
     if (!beforeCutoff(d, m.k, 'tiffin')) {
       const id = tiffinId(resId, d, m.k);
-      if (!Store.get(id)) { const was = !!old && tifPlanWants(resId, d, m.k), will = planHas(newTif, d, m.k); if (was !== will) Store.put('tiffin', { id, resId, roomId: r.roomId, date: d, meal: m.k, note: tifNoteOf(resId), status: was ? 'requested' : 'off', ts: nowIso() }); }
+      if (!Store.get(id)) { const was = !!old && tifPlanWants(resId, d, m.k), will = planHas(newTif, d, m.k); if (was !== will) { Store.put('tiffin', { id, resId, roomId: r.roomId, date: d, meal: m.k, note: tifNoteOf(resId), status: was ? 'requested' : 'off', ts: nowIso() }); TIF_PINNED.push({ date: d, meal: m.k, tiffin: was }); } }
     }
     if (!beforeCutoff(d, m.k, 'skip')) {
       const id = skipId(resId, d, m.k);
@@ -4037,6 +4046,7 @@ function toggleTiffin(resId, date, mealK, note = '') {
   if (want === dflt) { if (cur) Store.remove(id); }
   else Store.put('tiffin', { id, resId, roomId: (r || {}).roomId, date, meal: mealK, note, status: want ? 'requested' : 'off', ts: nowIso() });
   if (want && skippedOn(resId, date, mealK)) clearSkipDay(resId, date, mealK);
+  if (want && !isAdmin()) tellKitchen(resId, date, mealK, 'Tiffin');
   return want;
 }
 // Tiffins packed and meals skipped in one month (plans included), for the monthly report

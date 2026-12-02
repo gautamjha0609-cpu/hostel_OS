@@ -48,6 +48,48 @@ const docSlots = (docs) => {
     return Array.from({ length: Math.min(n, 4) }, (_, i) => `${d} (${String(names[i] || dflt[i] || `Photo ${i + 1}`).trim()})`);
   });
 };
+// "Aadhaar card (Front)" -> "Aadhaar card". Every photo of one document shares the base name.
+const docBase = type => String(type || '').replace(/ \([^)]*\)$/, '');
+const docSide = type => { const m = / \(([^)]*)\)$/.exec(String(type || '')); return m ? m[1] : ''; };
+/* One document, several sides (Front / Back ...): the photos fan out as a stack of cards. Tap or swipe and the top card flips away
+ * to show the next side; the side's name is on every card; a tap on the picture opens it full size. */
+const DocGallery = (() => {
+  let root = null, cur = 0, items = [], busy = false;
+  const pos = i => (i - cur + items.length) % items.length;
+  function layout() {
+    if (!root) return;
+    root.querySelectorAll('.dg-card').forEach((c, i) => { c.dataset.p = Math.min(pos(i), 3); c.setAttribute('aria-hidden', pos(i) === 0 ? 'false' : 'true'); });
+    const side = root.querySelector('.dg-side'); if (side) side.textContent = (items[cur] && items[cur].label) || '';
+    root.querySelectorAll('.dg-dot').forEach((d, i) => d.classList.toggle('on', i === cur));
+    const n = root.querySelector('.dg-n'); if (n) n.textContent = (cur + 1) + ' / ' + items.length;
+  }
+  function step(d) {
+    if (!root || items.length < 2 || busy) return; busy = true;
+    const top = root.querySelector('.dg-card[data-p="0"]');
+    if (d > 0) { top.classList.add('dg-out'); setTimeout(() => { cur = (cur + 1) % items.length; top.classList.remove('dg-out'); layout(); busy = false; }, 280); }
+    else { cur = (cur - 1 + items.length) % items.length; layout(); const nt = root.querySelector('.dg-card[data-p="0"]'); nt.classList.add('dg-in'); setTimeout(() => { nt.classList.remove('dg-in'); busy = false; }, 420); }
+  }
+  function close() { if (root) { root.remove(); root = null; } document.removeEventListener('keydown', onKey, true); }
+  function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } else if (e.key === 'ArrowRight') step(1); else if (e.key === 'ArrowLeft') step(-1); }
+  async function open(title, list, start = 0) {
+    close(); items = list.filter(x => x && x.path); if (!items.length) return;
+    cur = Math.min(Math.max(0, start), items.length - 1);
+    root = document.createElement('div'); root.className = 'dg-root';
+    root.innerHTML = `<div class="dg-scrim" data-dg="close"></div><div class="dg" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="dg-top"><div><b>${esc(title)}</b><span class="dg-side"></span></div><button type="button" class="dg-x" data-dg="close" aria-label="${esc(t('Close'))}">×</button></div>
+      <div class="dg-stage">${items.map((x, i) => `<figure class="dg-card" data-p="${i}"><figcaption>${esc(x.label || '')}</figcaption><div class="dg-ph"><div class="spin"></div></div><img alt="${esc(x.label || title)}" hidden></figure>`).join('')}</div>
+      ${items.length > 1 ? `<div class="dg-ctl"><button type="button" class="dg-b" data-dg="prev" aria-label="${esc(t('Previous'))}">‹</button><span class="dg-dots">${items.map(() => '<i class="dg-dot"></i>').join('')}</span><span class="dg-n"></span><button type="button" class="dg-b" data-dg="next" aria-label="${esc(t('Next'))}">›</button></div><p class="dg-hint">${esc(t('Tap the picture or swipe to see the other side'))}</p>` : ''}</div>`;
+    document.body.appendChild(root); layout();
+    let x0 = null;
+    root.addEventListener('click', e => { const b = e.target.closest('[data-dg]'); if (b) { const a = b.dataset.dg; if (a === 'close') close(); else if (a === 'next') step(1); else if (a === 'prev') step(-1); return; } const c = e.target.closest('.dg-card'); if (c && c.dataset.p === '0') { if (items.length > 1) step(1); } });
+    root.addEventListener('dblclick', e => { const im = e.target.closest('.dg-card[data-p="0"] img'); if (im && im.src) window.open(im.src, '_blank', 'noopener'); });
+    root.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+    root.addEventListener('touchend', e => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1); }, { passive: true });
+    document.addEventListener('keydown', onKey, true);
+    items.forEach(async (x, i) => { const card = root && root.querySelectorAll('.dg-card')[i]; if (!card) return; try { const url = await Files.url(x.path); const im = card.querySelector('img'); im.onload = () => { const ph = card.querySelector('.dg-ph'); if (ph) ph.remove(); im.hidden = false; }; im.src = url; } catch (e) { const ph = card.querySelector('.dg-ph'); if (ph) ph.innerHTML = '<span class="muted sm">' + esc(t('Could not load')) + '</span>'; } });
+  }
+  return { open, close };
+})();
 const phone10 = s => cleanPhone(s) || digits(s).slice(-10);
 const slug = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '').slice(0, 30).replace(/\.+$/, '') || 'user';
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -969,6 +1011,9 @@ const DatePick = (() => {
   const p2 = n => String(n).padStart(2, '0'), key = (y, m, d) => `${y}-${p2(m + 1)}-${p2(d)}`;
   const dim = (y, m) => new Date(y, m + 1, 0).getDate();
   const tod = () => { const d = new Date(); return key(d.getFullYear(), d.getMonth(), d.getDate()); };
+  // One readable form everywhere: "Mon, 23 Nov 2026". The phone's own boxes show 23/11/2026 or 11/23/2026 depending on the phone, which nobody can read at a glance.
+  const DOW = () => (typeof DAYS === 'function' ? DAYS() : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+  const fmt = k => { if (!/^\d{4}-\d{2}-\d{2}$/.test(k || '')) return ''; const d = new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10)); return `${DOW()[d.getDay()]}, ${d.getDate()} ${MN()[d.getMonth()]} ${d.getFullYear()}`; };
   function ok(k) { return !(inp.min && k < inp.min) && !(inp.max && k > inp.max); }
   function draw() {
     const sel = inp.value, today_ = tod();
@@ -993,7 +1038,7 @@ const DatePick = (() => {
       body = `<div class="dp-pick">${[...Array(12)].map((_, i) => `<button type="button" class="${base + i === v.y ? 'sel' : ''}" data-dp="year" data-y="${base + i}">${base + i}</button>`).join('')}</div>`;
     }
     const lab = inp.getAttribute('aria-label') || (inp.id && (document.querySelector(`label[for="${inp.id}"]`) || {}).textContent) || '';
-    root.querySelector('.dp').innerHTML = `<div class="dp-grab"></div>${lab ? `<div class="dp-lab">${String(lab).replace(/[<>&]/g, '').replace(/\*/g, '').trim()}</div>` : ''}<div class="dp-h">${head}</div>${body}
+    root.querySelector('.dp').innerHTML = `<div class="dp-grab"></div>${lab ? `<div class="dp-lab">${String(lab).replace(/[<>&]/g, '').replace(/\*/g, '').trim()}</div>` : ''}<div class="dp-sel">${fmt(sel) || (typeof t === 'function' ? t('Choose a date') : 'Choose a date')}</div><div class="dp-h">${head}</div>${body}
       <div class="dp-f"><button type="button" class="dp-link" data-dp="today" ${ok(today_) ? '' : 'disabled'}>${typeof t === 'function' ? t('Today') : 'Today'}</button>${inp.required ? '' : `<button type="button" class="dp-link" data-dp="clear">${typeof t === 'function' ? t('Clear') : 'Clear'}</button>`}<span class="sp"></span><button type="button" class="dp-close" data-dp="close">${typeof t === 'function' ? t('Close') : 'Close'}</button></div>`;
   }
   function pick(k) {
@@ -1040,5 +1085,18 @@ const DatePick = (() => {
   document.addEventListener('touchend', e => { const t0 = tch; tch = null; if (!t0 || t0.moved || !isDate(t0.el)) return; if (e.cancelable) e.preventDefault(); open(t0.el); }, { capture: true, passive: false });
   document.addEventListener('click', e => { const el = e.target; if (!isDate(el)) return; el.readOnly = true; e.preventDefault(); e.stopPropagation(); open(el); }, true);
   document.addEventListener('keydown', e => { const el = e.target; if (isDate(el) && (e.key === 'Enter' || e.key === ' ') && !root) { e.preventDefault(); el.readOnly = true; open(el); } }, true);
-  return { open, close };
+  // The box keeps its value (YYYY-MM-DD) for the code, but what is SHOWN is the readable date, laid over it.
+  function sync() {
+    if (document.hidden || typeof document.querySelectorAll !== 'function') return;
+    for (const inp of document.querySelectorAll('input[type=date]:not([data-native])')) {
+      let ov = inp._ov;
+      if (!ov || !ov.isConnected) { ov = document.createElement('span'); ov.className = 'dpf'; ov.setAttribute('aria-hidden', 'true'); inp.after(ov); inp._ov = ov; inp.classList.add('dpx'); const p = inp.parentElement; if (p && getComputedStyle(p).position === 'static') p.style.position = 'relative'; }
+      const vis = inp.offsetParent !== null && !inp.hidden; ov.hidden = !vis; if (!vis) continue;
+      const txt = fmt(inp.value); ov.textContent = txt || (typeof t === 'function' ? t('Choose a date') : 'Choose a date'); ov.classList.toggle('empty', !txt);
+      ov.style.left = inp.offsetLeft + 'px'; ov.style.top = inp.offsetTop + 'px'; ov.style.width = inp.offsetWidth + 'px'; ov.style.height = inp.offsetHeight + 'px';
+    }
+  }
+  if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.document && typeof window.document.querySelectorAll === 'function') { const iv = setInterval(sync, 300); if (iv && iv.unref) iv.unref(); }   // browser only; unref so a script can still exit
+  document.addEventListener('input', sync, true); document.addEventListener('change', sync, true); window.addEventListener('resize', sync);
+  return { open, close, sync, fmt };
 })();

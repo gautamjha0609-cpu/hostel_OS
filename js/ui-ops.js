@@ -3,15 +3,12 @@ let geoPick = null;   // coordinates captured for the visitor form that is curre
 /* Daily operations: mess & menu, stock & purchase, housekeeping, laundry, gate, complaints, staff. */
 
 /* ===================================================================== mess */
-PAGES.mess = {
-  title: 'Mess & Menu', mod: 'mess',
-  render() {
+// The four sections of the kitchen each have their own page and their own menu entry: Cook plan, Menu plan, Dishes & recipes, Skips & tiffins.
+const MESS_PAGES = [['mess', 'Cook plan', 'utensils'], ['mess-menu', 'Menu plan', 'cal'], ['mess-dishes', 'Dishes & recipes', 'layers'], ['mess-skips', 'Skips & tiffins', 'skip']];
+const messTabOf = { mess: 'today', 'mess-menu': 'menu', 'mess-dishes': 'dishes', 'mess-skips': 'requests' };
+function messView(tab) {
     const showDishes = can('kitchen') && (S().mess || {}).trackStock !== false;
-    let tab = curTab('mess', 'today');
-    if (!showDishes && tab === 'dishes') {
-      tab = 'today';
-      ui.tab.mess = 'today';
-    }
+    if (!showDishes && tab === 'dishes') return `${head('Dishes & recipes')}<div class="card">${empty('Not available', 'Recipes and stock are not switched on for this hostel.')}</div>`;
     const date = ui.flt.messd || today();
     let body = '';
     if (tab === 'today') {
@@ -56,25 +53,56 @@ PAGES.mess = {
         ${isAdmin() ? `<select class="hsel" data-menucycle aria-label="${esc(t('Weeks in the menu cycle'))}">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${n === cyc ? 'selected' : ''}>${n === 1 ? esc(t('1 week')) : esc(t('{n} weeks', { n }))}</option>`).join('')}</select>` : ''}</div>`;
       const wkTabs = cyc > 1 ? `<div class="chips mn-weeks">${[...Array(cyc)].map((_, i) => `<button class="chip ${selW === i + 1 ? 'on' : ''}" data-act="setflt" data-k="menuw" data-v="${i + 1}">${esc(t('Week {n}', { n: i + 1 }))}${curWk === i + 1 ? ` <small>${esc(t('this week'))}</small>` : ''}</button>`).join('')}</div>` : '';
       const copyNote = cyc > 1 && selW > 1 && weekEmpty && isAdmin() ? `<div class="note" style="margin-bottom:10px">${esc(t('Week {n} has no dishes yet.', { n: selW }))} <button class="btn sm" data-act="menucopy" data-week="${selW}">${esc(t('Copy Week 1 here'))}</button></div>` : '';
-      body = `${about('Choose how many weeks the menu repeats over. Pick a week, then tap a day to choose its dishes: any dish can be used in any meal. Residents see the running week in their app.')}${rot}${wkTabs}${copyNote}${picker}${view}`;
+      body = `${about('Choose how many weeks the menu repeats over. Pick a week, then tap a day to choose its dishes: any dish can be used in any meal. Residents see the running week in their app.')}${rot}${wkTabs}${copyNote}${picker}<div class="mn-swipe" ${selM === 'all' ? '' : `data-swipe-meals="${msAll.map(m => m.k).join(',')}" data-cur="${selM}"`}>${view}${selM === 'all' ? '' : `<p class="hint mn-hint">${esc(t('Swipe left or right to change the meal'))}</p>`}</div>`;
     } else if (tab === 'dishes' && showDishes) {
       body = `<div class="tool">${searchBox('dish', 'Search dish')}<span class="sp"></span><div class="tool-actions">${btn('Replace ingredient', 'replaceing', '', '', 'repeat')}${btn('Dish library', 'dishlib', '', '', 'search')}${btn('Add dish', 'adddish', '', 'primary', 'plus')}</div></div>
         ${(() => { const seen = {}; dishes().forEach(x => { const k = x.name.trim().toLowerCase(); seen[k] = (seen[k] || 0) + 1; }); window.__dupDish = seen; return ''; })()}${group('', dishes().filter(d => needle('dish', d.name)).map(d => li({ icon: 'utensils', ic: d.unavailable ? 'bad' : 'warn', t: d.name + (d.unavailable ? ` · ${t('Unavailable')}` : ''), d: `${(d.ings || []).map(g => `${(itemById(g.itemId) || {}).name || '?'} ${num(g.qty)}${(itemById(g.itemId) || {}).unit || ''}`).join(', ')} · ${t('for {n} people', { n: d.serves })}${d.unavailable ? ` · <span class="bad-t">${t('Needs ingredient')} ${esc(d.missingItem || '')}</span>` : ''}`, act: 'editdish', attrs: `data-id="${d.id}"`, end: d.unavailable ? btn('Substitute', 'replaceing', `data-id="${(d.ings && d.ings[0] && d.ings[0].itemId) || ''}"`, 'sm warn') : ((window.__dupDish || {})[d.name.trim().toLowerCase()] > 1 ? badge('Duplicate name', 'warn') : '') })).join(''), t('Ingredient quantities are for the number of people you cook for. The system works out per-person needs and learns your real usage.'))}`;
     } else {
-      const d = ui.flt.messd2 || addDays(today(), 1);
-      const sk = skipsOnDate(d), tf = tiffinsOnDate(d), lv = Store.all('leave').filter(l => l.from <= d && l.to >= d);
-      body = `<div class="tool"><input type="date" value="${d}" data-flt="messd2" style="max-width:200px"><span class="sp"></span><div class="tool-actions">${btn('Add leave', 'messleave', '', '', 'plus')}</div></div>
-        <div class="grid g3">${group(t('Skipped meals'), sk.map(s => li({ lead: avatar((resById(s.resId) || {}).name || '?'), t: (resById(s.resId) || {}).name || '—', d: `${mealName(s.meal)} · ${roomName((resById(s.resId) || {}).roomId)}` })).join(''))}${group(t('Tiffin requests'), tf.map(s => li({ icon: 'pack', ic: 'warn', t: (resById(s.resId) || {}).name || '—', d: `${mealName(s.meal)} · ${roomName(s.roomId)}${s.note ? ' · ' + s.note : ''}` })).join(''))}${group(t('On leave'), lv.map(l => li({ icon: 'cal', ic: 'info', t: (resById(l.resId) || {}).name || '—', d: `${fmtShort(l.from)} – ${fmtShort(l.to)}`, end: isAdmin() ? btn('', 'leavedel', `data-id="${l.id}"`, 'sm', 'trash') : '' })).join(''))}</div>`;
+      body = messSkips();
     }
-    const tabs = [
-      ['today', 'Cooking plan'],
-      ['menu', 'Weekly menu'],
-      ...(showDishes ? [['dishes', 'Dishes & recipes']] : []),
-      ['requests', 'Skips & tiffins']
-    ];
-    return `${head('Mess & Menu', t('Headcount updates live from leaves, skips and tiffins.'), isAdmin() ? btn('Meal timings', 'go', 'data-to="settings/meals"', '', 'clock') : '')}${seg('mess', tabs, 'today')}${body}`;
-  },
-};
+    const TT = { today: ['Cook plan', t('Headcount updates live from leaves, skips and tiffins.')], menu: ['Menu plan', ''], dishes: ['Dishes & recipes', ''], requests: ['Skips & tiffins', ''] }[tab];
+    return `${head(TT[0], TT[1], isAdmin() && tab === 'today' ? btn('Meal timings', 'go', 'data-to="settings/meals"', '', 'clock') : '')}${body}`;
+}
+PAGES.mess = { title: 'Cook plan', mod: 'mess', render: () => messView('today') };
+PAGES['mess-menu'] = { title: 'Menu plan', mod: 'mess', render: () => messView('menu') };
+PAGES['mess-dishes'] = { title: 'Dishes & recipes', mod: 'mess', render: () => messView('dishes') };
+PAGES['mess-skips'] = { title: 'Skips & tiffins', mod: 'mess', render: () => messView('requests') };
+// Skips & tiffins: pick a day, filter by meal, see who skips and who takes a tiffin, meal by meal.
+function messSkips() {
+  const d = ui.flt.messd2 || addDays(today(), 1), mf = ui.flt.messk || 'all', ms = meals();
+  const sk = skipsOnDate(d), tf = tiffinsOnDate(d), lv = Store.all('leave').filter(l => l.from <= d && l.to >= d);
+  const nm = id => (resById(id) || {}).name || '—', room = id => roomName((resById(id) || {}).roomId);
+  const cnt = k => sk.filter(x => k === 'all' || x.meal === k).length + tf.filter(x => k === 'all' || x.meal === k).length;
+  const rel = d === today() ? t('Today') : d === addDays(today(), 1) ? t('Tomorrow') : d === addDays(today(), -1) ? t('Yesterday') : '';
+  const strip = [...Array(7)].map((_, i) => addDays(today(), i - 1));
+  const nav = `<div class="attnav">${btn('', 'messday', `data-d="${addDays(d, -1)}" aria-label="${esc(t('Previous day'))}"`, '', 'back')}<div class="sk-date"><input type="date" value="${d}" data-flt="messd2" aria-label="${esc(t('Pick a date'))}"><span>${rel ? esc(rel) : `<button type="button" class="pillbtn" data-act="messday" data-d="${today()}">${esc(t('Today'))}</button>`}</span></div>${btn('', 'messday', `data-d="${addDays(d, 1)}" aria-label="${esc(t('Next day'))}"`, '', 'chev')}</div>`;
+  const days = `<div class="days7" style="margin-bottom:12px">${strip.map(x => `<button class="${x === d ? 'on' : ''}" data-act="messday" data-d="${x}"><span>${DAYS()[parse(x).getDay()]}</span><b>${parse(x).getDate()}</b></button>`).join('')}</div>`;
+  const filters = `<div class="chips">${[['all', t('All meals')], ...ms.map(m => [m.k, mealName(m.k)])].map(([k, l]) => `<button class="chip ${mf === k ? 'on' : ''}" data-act="setflt" data-k="messk" data-v="${k}">${esc(l)} <span class="chip-n">${cnt(k)}</span></button>`).join('')}</div>`;
+  const kpis = `<div class="mini-kpis"><div class="${sk.length ? 'bad' : ''}"><b>${sk.filter(x => mf === 'all' || x.meal === mf).length}</b><span>${esc(t('Skipping'))}</span></div><div><b>${tf.filter(x => mf === 'all' || x.meal === mf).length}</b><span>${esc(t('Tiffin'))}</span></div><div><b>${lv.length}</b><span>${esc(t('On leave'))}</span></div></div>`;
+  const skRow = s => li({ lead: avatar(nm(s.resId)), t: nm(s.resId), d: `${t('Room')} ${room(s.resId)}`, end: badge('Skips', 'bad'), chev: false });
+  const tfRow = s => li({ icon: 'pack', ic: 'warn', t: nm(s.resId), d: `${t('Room')} ${roomName(s.roomId)}${s.note ? ' · ' + s.note : ''}`, end: s.status === 'packed' ? badge('Packed', 'ok') : (d <= today() && (isAdmin() || ctx().role === 'cook') ? btn('Packed', 'tifpacked', `data-id="${s.id}"`, 'sm ok') : badge('Requested', 'warn')), chev: false });
+  const mealCard = m => {
+    const a = sk.filter(x => x.meal === m.k), b = tf.filter(x => x.meal === m.k);
+    return `<section class="sk-card"><div class="sk-h"><b>${esc(mealName(m.k))}</b><span class="muted xs">${fmtTime(m.time)}</span><span class="sp"></span>${a.length ? `<span class="badge bad">${esc(t('{n} skip', { n: a.length }))}</span>` : ''}${b.length ? `<span class="badge warn">${esc(t('{n} tiffin', { n: b.length }))}</span>` : ''}</div>
+      ${a.length || b.length ? `<div class="group" style="margin:0">${a.map(skRow).join('')}${b.map(tfRow).join('')}</div>` : `<div class="sk-none">${esc(t('Nobody skips or takes a tiffin'))}</div>`}</section>`;
+  };
+  const shown = ms.filter(m => mf === 'all' || m.k === mf);
+  const leaves = lv.length ? `<section class="sk-card"><div class="sk-h"><b>${esc(t('On leave'))}</b><span class="sp"></span><span class="badge info">${lv.length}</span></div><div class="group" style="margin:0">${lv.map(l => li({ icon: 'cal', ic: 'info', t: nm(l.resId), d: `${fmtShort(l.from)} – ${fmtShort(l.to)}`, end: isAdmin() ? btn('', 'leavedel', `data-id="${l.id}"`, 'sm', 'trash') : '', chev: false })).join('')}</div></section>` : '';
+  return `<div class="tool">${isAdmin() ? btn('Add leave', 'messleave', '', '', 'plus') : ''}</div>${nav}${days}${filters}${kpis}<div class="sk-list">${shown.map(mealCard).join('')}${leaves}</div>`;
+}
+A.messday = el => { ui.flt.messd2 = el.dataset.d; render(); };
+// Weekly menu: swipe sideways to move between meals (the buttons above still work). Left = the earlier meal, right = the next one.
+(() => {
+  let x0 = null, y0 = 0, el0 = null;
+  document.addEventListener('touchstart', e => { const w = e.target.closest && e.target.closest('[data-swipe-meals]'); if (!w || e.touches.length !== 1) { el0 = null; return; } el0 = w; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+  document.addEventListener('touchend', e => {
+    if (!el0) return; const w = el0; el0 = null; const t0 = e.changedTouches[0], dx = t0.clientX - x0, dy = t0.clientY - y0;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+    const list = w.dataset.swipeMeals.split(','), i = list.indexOf(w.dataset.cur); if (i < 0) return;
+    const j = dx < 0 ? i - 1 : i + 1; if (j < 0 || j >= list.length) return;
+    ui.flt.menum = list[j]; if (typeof haptic === 'function') haptic(); render();
+  }, { passive: true });
+})();
 A.served = el => formModal({ title: `${t('Plates served')} · ${mealName(el.dataset.meal)}`, note: t('Optional. Real counts make the stock learning more accurate.'), fields: [{ name: 'n', label: 'Plates served', type: 'number', min: 0, value: headcount(el.dataset.date, el.dataset.meal).eat, required: true }], onSubmit: v => { Store.put('served', { id: `served-${el.dataset.date}-${el.dataset.meal}`, date: el.dataset.date, meal: el.dataset.meal, count: v.n }); toast('Saved'); } });
 A.guests = el => { const id = `guest-${el.dataset.date}-${el.dataset.meal}`, cur = Store.get(id); formModal({ title: 'Guest meals', fields: [{ name: 'n', label: 'Number of guests', type: 'number', min: 0, value: cur ? cur.count : 0 }, { name: 'note', label: 'Note', value: cur ? cur.note : '' }], onSubmit: v => { Store.put('guestmeal', { id, date: el.dataset.date, meal: el.dataset.meal, count: v.n || 0, note: v.note }); toast('Saved'); } }); };
 A.tiflist = el => { const hc = headcount(el.dataset.date, el.dataset.meal); sheet(`${t('Tiffin')} · ${mealName(el.dataset.meal)} · ${hc.tiffins.length}`, `<div class="group">${hc.tiffins.map(x => li({ icon: 'pack', ic: 'warn', t: (resById(x.resId) || {}).name || '—', d: `${t('Room')} ${roomName(x.roomId)}${(x.note || tifNoteOf(x.resId)) ? ' · ' + (x.note || tifNoteOf(x.resId)) : ''}`, end: x.status === 'packed' ? badge('Packed', 'ok') : btn('Packed', 'tifpacked', `data-id="${x.id}"`, 'sm ok') })).join('')}</div>`); };
@@ -797,24 +825,27 @@ function staffForm(x) {
   const availableDepts = S().departments.filter(deptAllowed);
   const initialDept = (x && x.dept && deptAllowed(x.dept)) ? x.dept : (availableDepts[0] || 'Office');
   const s = { status: 'active', dept: initialDept, ...(x || {}) }, isNew = !s.id;
-  const req = S().staffDocs.required;
+  const req = docSlots(S().staffDocs);   // every photo asked for: one box per side (Front, Back ...)
   formModal({
     title: isNew ? 'Add staff' : 'Edit staff', wide: true,
     fields: [
-      { name: 'name', label: 'Full name', value: s.name, required: true, maxlength: 80, placeholder: 'e.g. Ramesh Kumar' },
+      { type: 'section', label: 'Basic details' },
+      { name: 'name', label: 'Full name', value: s.name, required: true, maxlength: 80, placeholder: 'e.g. Ramesh Kumar', full: true },
       { name: 'phone', label: 'Mobile', type: 'tel', value: s.phone, required: true, maxlength: 10, placeholder: '10-digit mobile' },
       { name: 'dept', label: 'Department', type: 'select', options: availableDepts.map(d => ({ v: d, l: t(d) })), value: s.dept, hint: `<a href="/settings/depts">${esc(t('Edit departments'))}</a>` },
-      { name: 'salary', label: 'Monthly salary (₹)', type: 'number', min: 0, max: 10000000, value: s.salary || '', required: true, placeholder: 'e.g. 15000', hint: t('Base monthly salary for this staff') },
+      { type: 'section', label: 'Joining and salary' },
       { name: 'joinDate', label: 'Joining date', type: 'date', value: s.joinDate || today(), required: true },
+      { name: 'salary', label: 'Monthly salary (₹)', type: 'number', min: 0, max: 10000000, value: s.salary || '', required: true, placeholder: 'e.g. 15000', hint: t('Base monthly salary for this staff') },
       ...(isNew ? [
         { type: 'section', label: 'Salary before joining the app' },
         { name: 'advMonths', label: 'Advance salary already paid (months)', type: 'number', min: 0, max: 60, step: 0.5, placeholder: 'e.g. 5', hint: t('5 = five months of salary paid in advance. It is recovered from the next salaries.') },
         { name: 'openingAdv', label: 'or advance already paid (₹)', type: 'number', min: 0, placeholder: '0 if none', hint: t('Use either months or an amount. These are past payments: they do not count as an expense now.') },
         { name: 'partPct', label: 'Salary of this month already paid (%)', type: 'number', min: 0, max: 100, step: 1, placeholder: 'e.g. 50', hint: t('Part of the current month salary paid before joining the app.') },
         { name: 'prevAmt', label: 'Previous pending salary (₹)', type: 'number', min: 0, placeholder: '0 if none', hint: t('Salary you still owe from before. It is added to Payables and you pay it in instalments.') },
-        { name: 'prevDays', label: 'or pending salary in days', type: 'number', min: 0, max: 366, step: 0.5, placeholder: 'e.g. 12', hint: t('Days x monthly salary / 30, if you do not have an amount.') },
+        { name: 'prevDays', label: 'or pending salary in days', full: true, type: 'number', min: 0, max: 366, step: 0.5, placeholder: 'e.g. 12', hint: t('Days x monthly salary / 30, if you do not have an amount.') },
       ] : []),
-      { name: 'idNo', label: 'ID number (Aadhaar)', value: s.idNo, maxlength: 12, placeholder: '12-digit Aadhaar', required: true },
+      { type: 'section', label: 'Identity' },
+      { name: 'idNo', label: 'ID number (Aadhaar)', full: true, value: s.idNo, maxlength: 12, placeholder: '12-digit Aadhaar', required: true },
       { name: 'address', label: 'Address', value: s.address, full: true, maxlength: 240, placeholder: 'Home address', required: true },
       ...(!isNew ? [] : [{ name: 'login', label: 'Create app login (shows only their work)', type: 'checkbox', value: true, hint: t('User ID = mobile.hostel, password = mobile number.'), full: true }]),
       { type: 'section', label: 'Documents' },
@@ -865,7 +896,7 @@ function staffForm(x) {
           Store.patch(rec.id, { userId: u.user_id, username: u.username });
           closeModal();
           render();
-          waOpen(rec.phone, tpl('staffWelcome', { name: rec.name.split(' ')[0], role: t(ROLES[rec.role].l), hostel: hostelName(), link: appUrl(), username: u.username, password: u.password }), 'Send login');
+          waOpen(rec.phone, tpl('staffWelcome', { name: rec.name.split(' ')[0], role: t(ROLES[rec.role].l), hostel: hostelName(), link: loginLink({ username: u.username, password: u.password }) }), 'Send login');
           return false;
         } catch (e) {
           toast(t('Login not created: {m}', { m: e.message }), 'bad');
@@ -911,10 +942,15 @@ function staffProfile(id) {
   const cell = d => { const v = att[d] === 'A' || att[d] === 'H' ? att[d] : ''; const cls = d > lastShown ? 'mute' : v === 'A' ? 'bad' : v === 'H' ? 'warn' : 'ok';
     return `<button type="button" class="stcell ${cls}" data-act="attmark" data-id="${s.id}" data-ym="${ym}" data-d="${d}" ${d > lastShown ? 'disabled' : ''} aria-label="${esc(fmtShort(`${ym}-${pad(d)}`))} ${esc(v === 'A' ? t('Absent') : v === 'H' ? t('Half day') : t('Present'))}"><span>${d}</span><b>${v || '✓'}</b></button>`; };
   const blanks = Array.from({ length: firstDow }, () => '<span></span>').join('');
-  const docTypes = [...new Set([...(S().staffDocs.required || []), ...(s.docs || []).map(d => d.type)])];
-  const docRows = docTypes.map(tp => { const d = (s.docs || []).find(z => z.type === tp);
-    return li({ icon: d ? 'file' : 'upload', ic: d ? 'ok' : 'warn', t: t(tp), d: d ? `${t('Uploaded')} ${fmtTs(d.ts)}` : t('Missing'),
-      end: `${d ? docOpen(d, null) : ''}${isAdmin() ? btn(d ? 'Replace' : 'Upload', 'staffdocadd', `data-id="${s.id}" data-type="${esc(tp)}"`, 'sm ghost', 'upload') : ''}` }); }).join('');
+  // one row per document; its sides (Front, Back ...) live inside it
+  const slotsAll = docSlots(S().staffDocs), bases = [...new Set([...slotsAll.map(docBase), ...(s.docs || []).map(d => docBase(d.type))])];
+  const docRows = bases.map(base => {
+    const want = slotsAll.filter(x => docBase(x) === base), mine = (s.docs || []).filter(d => docBase(d.type) === base);
+    const total = Math.max(want.length, mine.length, 1), many = total > 1;
+    const dd = !mine.length ? t('Missing') : many ? `${mine.length} / ${total} ${t('photos')}: ${mine.map(x => t(docSide(x.type) || 'Photo')).join(' · ')}` : `${t('Uploaded')} ${fmtTs(mine[0].ts)}`;
+    return li({ icon: mine.length ? 'file' : 'upload', ic: mine.length === total ? 'ok' : 'warn', t: t(base), d: dd,
+      end: `${mine.length ? (many ? `<button class="btn sm" data-act="staffgal" data-id="${s.id}" data-base="${esc(base)}">${esc(t('Open'))}</button>` : docOpen(mine[0], null)) : ''}${isAdmin() ? btn(mine.length ? (mine.length < total ? 'Add photos' : 'Replace') : 'Upload', 'staffdocadd', `data-id="${s.id}" data-type="${esc(base)}"`, 'sm ghost', 'upload') : ''}` });
+  }).join('');
   const tx = sum.history;
   const advTotal = sum.totalAdvanceGiven, advBack = sum.totalAdvanceDeducted;
   const bigAdv = sum.activeAdvance > (+s.salary || 0) && (+s.salary || 0) > 0;
@@ -962,15 +998,17 @@ const sum_ = (a, f) => a.reduce((n, x) => n + f(x), 0);
 A.staffview = el => go('staff/' + el.dataset.id);
 A.stmon = el => { ui.flt.stm = el.dataset.m; render(); };
 A.staffwa = el => { const s = staffById(el.dataset.id); if (s) waOpen(s.phone, `${t('Hello')} ${s.name.split(' ')[0]},\n\n${hostelName()}`, 'Send on WhatsApp'); };
+A.staffgal = el => { const s = staffById(el.dataset.id); if (!s) return; const base = el.dataset.base; DocGallery.open(t(base), (s.docs || []).filter(d => docBase(d.type) === base).map(d => ({ path: d.path, label: t(docSide(d.type) || 'Photo') }))); };
 A.staffdocadd = el => {
-  const s = staffById(el.dataset.id), type = el.dataset.type; if (!s) return;
+  const s = staffById(el.dataset.id), base = el.dataset.type; if (!s) return;
+  const slots = docSlots(S().staffDocs).filter(x => docBase(x) === base), list = slots.length ? slots : [base];
   formModal({
-    title: type, submit: 'Upload',
-    fields: [{ name: 'file', label: 'Photo', type: 'file', required: true, accept: 'image/*' }, { type: 'html', html: docsNote() }],
+    title: base, submit: 'Upload',
+    fields: [...list.map((tp, i) => ({ name: 'f' + i, label: tp, type: 'file', accept: 'image/*', required: !(s.docs || []).some(d => d.type === tp) })), { type: 'html', html: docsNote() }],
     onSubmit: v => {
       if (!Files.ready()) return 'Documents are not uploaded in demo mode.';
-      const f = (v.file || [])[0]; if (!f) return 'Choose a file';
-      uploadDocs('staff', s.id, [{ type, file: f }]);
+      const files = list.map((tp, i) => ({ type: tp, file: (v['f' + i] || [])[0] })).filter(x => x.file); if (!files.length) return 'Choose a file';
+      uploadDocs('staff', s.id, files);
     },
   });
 };

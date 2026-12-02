@@ -90,6 +90,15 @@ const admErr = () => `<div class="card">${empty('Could not load', adm.data.error
 const statOf = id => (adm.data.stats || []).find(s => s.hostel_id === id) || { residents: 0, rows: 0 };
 A.admreload = () => { adm.data = null; render(); };
 
+// One card per client: who they are, every hostel by name (tap one to see its users), and call / WhatsApp / e-mail.
+function clientCard(o, hostels) {
+  const hs = hostels.filter(h => h.org_id === o.id), res = sum(hs, h => +statOf(h.id).residents || 0);
+  const st = o.status === 'suspended' ? badge('Suspended', 'bad') : o.paid_till && o.paid_till < today() ? badge('Fee overdue', 'warn') : badge(inr(o.fee) + '/yr', 'ok');
+  return `<article class="cl"><button type="button" class="cl-h" data-act="go" data-to="admin/${o.id}">${avatar(o.name)}<span class="cl-t"><b>${esc(o.name)}</b><small>${esc([o.owner_name, o.phone].filter(Boolean).join(' · ') || t('No owner saved'))}</small></span>${st}${ico('chev', 'chev')}</button>
+    <div class="cl-hs">${hs.length ? hs.map(h => `<button type="button" class="cl-chip" data-act="admhosusers" data-o="${o.id}" data-h="${h.id}" title="${esc(t('See the users of this hostel'))}">${ico('building', 'xs')}<span>${esc(h.name)}</span><em>${+statOf(h.id).residents || 0}</em></button>`).join('') : `<span class="muted xs">${esc(t('No hostel yet'))}</span>`}</div>
+    <div class="cl-f"><span class="cl-m">${esc(t('{n} hostels', { n: hs.length }))} · ${esc(t('{n} residents', { n: res }))}</span><span class="sp"></span>${contactBtns(o.phone, o.email)}</div></article>`;
+}
+A.admhosusers = el => { ui.flt.auo = el.dataset.o; ui.flt.auh = el.dataset.h; ui.flt.aur = 'owner'; ui.q.au = ''; go('admin-users'); };
 PAGES.admin = {
   title: 'Clients & hostels', ...superOnly,
   render(id) {
@@ -115,7 +124,7 @@ PAGES.admin = {
         ],
       })}
       <div class="tool">${searchBox('org', 'Search client, owner, city')}${chips('org', [['all', 'All'], ['active', 'Active'], ['suspended', 'Suspended']], 'all')}</div>
-      ${list.length ? `<div class="group">${list.map(o => { const hs = hostels.filter(h => h.org_id === o.id); return li({ lead: avatar(o.name), t: o.name, d: `${o.owner_name || ''} · ${o.phone || ''} · ${t('{n} hostels', { n: hs.length })} · ${t('{n} residents', { n: sum(hs, h => +statOf(h.id).residents || 0) })}`, end: `${contactBtns(o.phone, o.email)}${o.status === 'suspended' ? badge('Suspended', 'bad') : o.paid_till && o.paid_till < today() ? badge('Fee overdue', 'warn') : badge(inr(o.fee) + '/yr', 'ok')}`, act: 'go', attrs: `data-to="admin/${o.id}"` }); }).join('')}</div>` : `<div class="card">${empty('No clients yet', 'Add your first PG owner.')}</div>`}`;
+      ${list.length ? `<div class="cl-list">${list.map(o => clientCard(o, hostels)).join('')}</div>` : `<div class="card">${empty('No clients yet', 'Add your first PG owner.')}</div>`}`;
   },
 };
 /* What the client-level switch shows. The client's switch is the ceiling, and each hostel can be switched off
@@ -310,11 +319,10 @@ PAGES['admin-hostel'] = {
     const groups = [...MOD_GROUPS, ['Other', OPTIONAL_MODULES.filter(k => !listed.has(k))]].filter(g => g[1].length);
     const on = k => orgMods[k] !== false && mine[k] !== false;
     const row = k => {
-      const locked = orgMods[k] === false;
-      const note = [locked ? t('Off for the whole client') : '', modNote(k)].filter(Boolean).join(' · ');
+      const note = modNote(k);   // no plan lock: the super admin can switch any module on for any hostel
       return `<div class="li noic"><span class="body"><span class="t">${esc(modLabel(k))}</span>${note ? `<span class="d">${esc(note)}</span>` : ''}</span>
-        <span class="end">${locked ? badge('Not in plan') : ''}<label class="sw"><input type="checkbox" data-hmod="${k}" data-h="${id}"
-          ${on(k) ? 'checked' : ''} ${locked ? 'disabled' : ''} aria-label="${esc(modLabel(k))}"><span></span></label></span></div>`;
+        <span class="end"><label class="sw"><input type="checkbox" data-hmod="${k}" data-h="${id}"
+          ${on(k) ? 'checked' : ''} aria-label="${esc(modLabel(k))}"><span></span></label></span></div>`;
     };
     const offN = OPTIONAL_MODULES.filter(k => !on(k)).length;
     const st = statOf(id), mine_ = hostelLogins(h);
@@ -781,6 +789,20 @@ document.addEventListener('change', async e => {
   const want = e.target.checked;
   try {
     await saveMods(h, h.modules || {}, k, want, async modules => {
+      // A module the client was not given is simply given now, to THIS hostel only: the client level is opened up and every
+      // sibling hostel that had no say about it is explicitly kept off, so nothing else changes.
+      const o = adm.data.orgs.find(x => x.id === h.org_id);
+      if (want && o && (o.modules || {})[k] === false) {
+        const om = applyModSwitch(o.modules || {}, k, true).modules;
+        await Backend.update('orgs', o.id, { modules: om });
+        o.modules = om; const lo = Store.orgs.find(x => x.id === o.id); if (lo) lo.modules = om;
+        for (const sib of adm.data.hostels.filter(x => x.org_id === o.id && x.id !== h.id && (x.modules || {})[k] !== false)) {
+          const sm = { ...(sib.modules || {}), [k]: false };
+          const sr = await Backend.setHostelAdmin(sib.id, { modules: sm });
+          sib.modules = (sr && sr.modules) || sm;
+          const ls = Store.hostels.find(x => x.id === sib.id); if (ls) ls.modules = sib.modules;
+        }
+      }
       const row = await Backend.setHostelAdmin(h.id, { modules });
       h.modules = (row && row.modules) || modules;
       const live = Store.hostels.find(x => x.id === h.id); if (live) live.modules = h.modules;

@@ -241,23 +241,22 @@ function saveElecUtilsSettings(v, e) {
 }
 
 // How many photos each document needs (1 or 2) and what each photo is called (Front / Back ...). Upload only, no camera.
-function docPhotosForm() {
-  const docs = S().docs || {}, req = docs.required || [], ph = docs.photos || {};
+function docPhotosForm(which = 'docs') {
+  const docs = S()[which] || {}, req = docs.required || [], ph = docs.photos || {};
   if (!req.length) return '';
-  const aad = d => /aadhaar|aadhar/i.test(d);
+  const aad = d => /aadhaar|aadhar/i.test(d), ORD = ['1st', '2nd', '3rd', '4th'];
   const fields = [];
   req.forEach((d, i) => {
-    const c = ph[d] || {}, n = +c.count || (aad(d) ? 2 : 1), nm = c.names || [], df = aad(d) ? ['Front', 'Back'] : ['Photo 1', 'Photo 2'];
+    const c = ph[d] || {}, n = Math.min(4, +c.count || (aad(d) ? 2 : 1)), nm = c.names || [], df = aad(d) ? ['Front', 'Back', 'Photo 3', 'Photo 4'] : ['Photo 1', 'Photo 2', 'Photo 3', 'Photo 4'];
     fields.push({ type: 'section', label: d, key: 'dps_' + i });
-    fields.push({ name: 'n_' + i, label: 'Photos needed', type: 'select', value: String(Math.min(n, 2)), options: [{ v: '1', l: t('1 photo') }, { v: '2', l: t('2 photos') }] });
-    fields.push({ name: 'a_' + i, label: 'Name of photo 1', value: nm[0] || df[0], maxlength: 30, plain: true, showIf: v => v['n_' + i] === '2' });
-    fields.push({ name: 'b_' + i, label: 'Name of photo 2', value: nm[1] || df[1], maxlength: 30, plain: true, showIf: v => v['n_' + i] === '2' });
+    fields.push({ name: 'n_' + i, label: 'Photos needed', type: 'select', value: String(n), options: [1, 2, 3, 4].map(k => ({ v: String(k), l: k === 1 ? t('1 photo') : t('{n} photos', { n: k }) })) });
+    for (let k = 0; k < 4; k++) fields.push({ name: 'p' + k + '_' + i, label: t('Name of photo {n}', { n: k + 1 }), value: nm[k] || df[k], maxlength: 30, plain: true, showIf: v => +v['n_' + i] > k });
   });
-  return `<div class="group-t">${esc(t('Photos for each document'))}</div>${settingsForm('docphotos', fields, v => {
+  return `<div class="group-t">${esc(t('Photos for each document'))}</div>${settingsForm('docphotos_' + which, fields, v => {
     const photos = {};
-    req.forEach((d, i) => { const n = +v['n_' + i] || 1; photos[d] = n > 1 ? { count: n, names: [String(v['a_' + i] || '').trim() || 'Photo 1', String(v['b_' + i] || '').trim() || 'Photo 2'] } : { count: 1, names: [] }; });
-    return { docs: { ...S().docs, photos } };
-  })}<p class="hint">${esc(t('Residents can only upload photos from their gallery or files; the camera is not offered.'))}</p>`;
+    req.forEach((d, i) => { const n = Math.min(4, +v['n_' + i] || 1); photos[d] = n > 1 ? { count: n, names: [0, 1, 2, 3].slice(0, n).map(k => String(v['p' + k + '_' + i] || '').trim() || 'Photo ' + (k + 1)) } : { count: 1, names: [] }; });
+    return { [which]: { ...S()[which], photos } };
+  })}<p class="hint">${esc(t('Photos can only be uploaded from the gallery or files; the camera is not offered.'))}</p>`;
 }
 const SETTINGS_PAGES = {
   property: () => {
@@ -631,7 +630,7 @@ const SETTINGS_PAGES = {
   // asked for on the Police verification card, so they are not part of this list.
   docs: () => `${head('Documents', t('Saved privately, compressed. Only the owner and manager can open them.'))}
     ${group('', li({ icon: 'lock', ic: 'info', t: t('Deleted {n} days after checkout', { n: DOC_KEEP_DAYS }), d: t('Papers of residents who left, and of removed staff, are removed automatically.'), chev: false }))}
-    <div class="group-t">${esc(t('Residents (asked at check-in)'))}</div>${listEditor('docs.required', 'e.g. Aadhaar card')}${docPhotosForm()}<div class="group-t">${esc(t('Staff'))}</div>${listEditor('staffDocs.required', 'e.g. Aadhaar card')}`,
+    <div class="group-t">${esc(t('Residents (asked at check-in)'))}</div>${listEditor('docs.required', 'e.g. Aadhaar card')}${docPhotosForm()}<div class="group-t">${esc(t('Staff'))}</div>${listEditor('staffDocs.required', 'e.g. Aadhaar card')}${docPhotosForm('staffDocs')}`,
   hk: () => { const h = S().hk; return `${head('Housekeeping rules')}${settingsForm('hk', [{ name: 'missedAfter', label: 'Mark tasks missed after', type: 'time', value: h.missedAfter },
     { name: 'markBy', label: 'Who can mark a room as cleaned', type: 'multi', full: true, value: h.markBy || ['staff', 'admin'],
       options: [{ v: 'staff', l: t('Assigned housekeeping staff') }, { v: 'admin', l: t('Owner / manager') }, { v: 'guard', l: t('Security guard / supervisor') }, { v: 'resident', l: t('Resident of that room') }] }],
@@ -1207,7 +1206,7 @@ A.adduser = () => formModal({
       const wantUser = ph && ph.length === 10 ? (v.role === 'owner' ? ph : `${ph}.${hSlug}`) : undefined;
       const u = await Backend.admin('create_user', { full_name: v.full_name, phone: v.phone, username: wantUser, org_id: h.org_id, hostel_id: h.id, role: v.role, perms: v.perms, block: v.block });
       closeModal(); ui.users = null; render();
-      waOpen(v.phone, tpl('staffWelcome', { name: v.full_name.split(' ')[0], role: t(ROLES[v.role].l), hostel: hostelName(), link: appUrl(), username: u.username, password: u.password }), 'Send login');
+      waOpen(v.phone, tpl('staffWelcome', { name: v.full_name.split(' ')[0], role: t(ROLES[v.role].l), hostel: hostelName(), link: loginLink({ username: u.username, password: u.password }) }), 'Send login');
       return false;
     }
     ui.users = null;
@@ -1253,7 +1252,7 @@ A.admcopycreds = async el => {
 };
 A.admsendcreds = el => {
   closeModal(true);
-  waOpen(el.dataset.ph, tpl(el.dataset.k === 'password' ? 'password' : 'staffWelcome', { name: String(el.dataset.n || '').split(' ')[0], role: '', hostel: (Store.hostel() || {}).name || CFG.APP_NAME || 'Sarvlekh', link: appUrl(), username: el.dataset.u, password: el.dataset.p }, LANG === 'hi' ? 'hi' : 'en'), 'Send login');
+  waOpen(el.dataset.ph, tpl(el.dataset.k === 'password' ? 'password' : 'staffWelcome', { name: String(el.dataset.n || '').split(' ')[0], role: '', hostel: (Store.hostel() || {}).name || CFG.APP_NAME || 'Sarvlekh', link: loginLink({ username: el.dataset.u, password: el.dataset.p }) }, LANG === 'hi' ? 'hi' : 'en'), 'Send login');
 };
 A.userpw = el => {
   const ph = phone10(el.dataset.ph);

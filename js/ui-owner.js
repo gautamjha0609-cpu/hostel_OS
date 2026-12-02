@@ -306,7 +306,7 @@ PAGES.rooms = {
       <div class="tool">${chips('rooms', [['all', 'All rooms'], ['vac', 'Has vacant bed'], ['due', 'Has dues']], 'all')}<span class="sp"></span><div class="key"><span><i style="background:var(--ok-bg)"></i>${esc(t('Vacant'))}</span><span><i style="background:var(--info-bg)"></i>${esc(t('Occupied'))}</span><span><i style="background:var(--bad-bg)"></i>${esc(t('Repair'))}</span></div></div>
       ${Object.keys(byFloor).length ? Object.entries(byFloor).map(([fl, list]) => {
       const shown = list.filter(r => f === 'all' || (f === 'vac' && bedsOf(r).some(b => b.status === 'vac')) || (f === 'due' && bedsOf(r).some(b => b.resId && resDue(b.resId) > 0)));
-      return shown.length ? `<section class="floor"><h3>${esc(fl)}</h3><div class="rooms">${shown.map(room => `<div class="room"><div class="hd"><b>${esc(room.no)}</b><span class="row" style="gap:6px"><span class="muted xs">${inr(room.rent)}/${esc(t('bed'))}${room.ac ? ' · AC' : ''}</span><button class="btn sm ghost" data-act="editroom" data-id="${room.id}" aria-label="${esc(t('Edit room'))}">${ico('edit', 'sm')}</button>${!bedsOf(room).some(b => b.status === 'occ') ? `<button class="btn sm ghost bad-t" data-act="delroom" data-id="${room.id}" aria-label="${esc(t('Delete room'))}" title="${esc(t('Delete room'))}">${ico('trash', 'sm')}</button>` : ''}</span></div><div class="beds">${bedsOf(room).map(b => bedHtml(room, b)).join('')}</div></div>`).join('')}</div></section>` : '';
+      return shown.length ? `<section class="floor"><h3>${esc(fl)}</h3><div class="rooms">${shown.map(room => `<div class="room"><div class="hd"><span class="rm-t"><b>${esc(room.no)}</b><span class="muted xs">${inr(room.rent)}/${esc(t('bed'))}${room.ac ? ' · AC' : ''}</span></span><span class="rm-a"><button class="btn sm ghost" data-act="editroom" data-id="${room.id}" aria-label="${esc(t('Edit room'))}">${ico('edit', 'sm')}</button>${!bedsOf(room).some(b => b.status === 'occ') ? `<button class="btn sm ghost bad-t" data-act="delroom" data-id="${room.id}" aria-label="${esc(t('Delete room'))}" title="${esc(t('Delete room'))}">${ico('trash', 'sm')}</button>` : ''}</span></div><div class="beds">${bedsOf(room).map(b => bedHtml(room, b)).join('')}</div></div>`).join('')}</div></section>` : '';
     }).join('') : `<div class="card">${empty('No rooms yet', 'Add your rooms and beds to start.', btn('Add room', 'addroom', '', 'primary', 'plus'))}</div>`}`;
   },
 };
@@ -1602,7 +1602,8 @@ A.resdocs = el => {
 };
 // One card for everything on file. A missing row is a prompt, an uploaded row is a door.
 // The Aadhaar number typed on the form, big and spaced 4-4-4, so it can be matched with the card photo without leaving the viewer.
-const aadhaarBanner = no => { const d = String(no || '').replace(/D/g, ''); return d ? `<div class="row sb" style="align-items:center;gap:10px;padding:10px 14px;margin-bottom:12px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--line)"><div><div class="xs muted">${esc(t('Aadhaar number entered'))}</div><b style="font-size:20px;letter-spacing:.06em;font-variant-numeric:tabular-nums">${esc(d.replace(/(d{4})(?=d)/g, '$1 '))}</b></div></div>` : ''; };
+const aadhaarBanner = no => { const d = String(no || '').replace(/\D/g, ''); return d ?`<div class="row sb" style="align-items:center;gap:10px;padding:10px 14px;margin-bottom:12px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--line)"><div><div class="xs muted">${esc(t('Aadhaar number entered'))}</div><b style="font-size:20px;letter-spacing:.06em;font-variant-numeric:tabular-nums">${esc(d.replace(/(\d{4})(?=\d)/g, '$1 '))}</b></div></div>` : ''; };
+A.docgal = el => { const r = resById(el.dataset.res); if (!r) return; const base = el.dataset.base; DocGallery.open(t(base), (r.docs || []).filter(d => docBase(d.type) === base).map(d => ({ path: d.path, label: t(docSide(d.type) || 'Photo') }))); };
 function docsCard(r) {
   const gone = docsGoneOn(r);
   if (gone && gone <= today()) return `<div class="group-t">${esc(t('Documents'))}</div><div class="group"><div class="li noic"><span class="body muted">${esc(t('Deleted {n} days after checkout', { n: DOC_KEEP_DAYS }))}</span></div></div>`;
@@ -1610,11 +1611,12 @@ function docsCard(r) {
   const have = r.docs || [];
   const need = gone ? [] : docSlots(S().docs)
     .filter(d => !have.some(x => x.type === d || x.type === d.replace(/ \([^)]*\)$/, '')));
+  // a document with several photos (Front, Back ...) is ONE row under its name: tap it and the photos open as a stack of cards
+  const groups = {}; have.forEach(d => { (groups[docBase(d.type)] = groups[docBase(d.type)] || []).push(d); });
   const rows = [
-    ...have.map(d => li({
-      icon: 'file', ic: 'ok', t: t(d.type), d: `${fmtTs(d.ts)} · ${t('Tap to open')}`,
-      act: 'opendoc', attrs: `data-path="${esc(d.path || '')}" data-res="${r.id}" data-type="${esc(d.type)}"`,
-    })),
+    ...Object.entries(groups).map(([base, ds]) => ds.length > 1
+      ? li({ icon: 'file', ic: 'ok', t: t(base), d: `${ds.length} ${t('photos')}: ${ds.map(x => t(docSide(x.type) || 'Photo')).join(' · ')} · ${t('Tap to open')}`, act: 'docgal', attrs: `data-res="${r.id}" data-base="${esc(base)}"`, end: badge(`${ds.length}`, 'ok') })
+      : li({ icon: 'file', ic: 'ok', t: t(ds[0].type), d: `${fmtTs(ds[0].ts)} · ${t('Tap to open')}`, act: 'opendoc', attrs: `data-path="${esc(ds[0].path || '')}" data-res="${r.id}" data-type="${esc(ds[0].type)}"` })),
     ...need.map(d => li({
       icon: 'upload', ic: 'warn', t: d, d: t('Tap to upload'),
       act: 'docadd', attrs: `data-id="${r.id}" data-type="${esc(d)}"`, end: badge('Missing', 'warn'),
@@ -2523,9 +2525,17 @@ async function sendBillWithQr(r, m) {
   if (payBuckets(r).length > 1) return false;   // rent and electricity go to different UPI IDs: the message carries two separate pay links
   let blob; try { blob = await payCardBlob(r, m.total, `${r.name.split(' ')[0]} ${roomName(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim()); } catch (e) { return false; }
   if (!blob) return false;
-  // Never the system share sheet: it lists every contact and the bill can land in the wrong chat. The card is
-  // copied instead and the resident's own chat is opened with the message already typed (see A.sendbill).
-  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast(t('Payment card copied - paste it in the chat that opens'), 'ok'); } catch (e) { /* no image clipboard: the text with the pay link goes alone */ }
+  // WhatsApp's chat link (wa.me) can only carry text, so a picture never went with it. On a phone the share sheet can: the card goes as
+  // an image with the bill text as its caption, and the owner taps the resident's chat. (The text names the resident, so a wrong tap is easy to see.)
+  try {
+    const file = new File([blob], `pay-${slug(r.name)}.png`, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      toast(t('In WhatsApp, choose the chat of {n}', { n: r.name.split(' ')[0] }), 'ok');
+      try { await navigator.share({ files: [file], text: m.text }); return true; } catch (e) { if (e && e.name === 'AbortError') return true; }
+    }
+  } catch (e) { /* no file sharing here */ }
+  // no share sheet (a computer): the card is copied and the resident's own chat opens with the text typed, paste the card in it
+  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast(t('Payment card copied - paste it in the chat that opens'), 'ok'); } catch (e) { /* the text with the pay link goes alone */ }
   return false;
 }
 A.sendbill = async el => {
@@ -3028,7 +3038,7 @@ function finBody(tab) {
     const pend = incomePending();
     const rows = list.length ? `<div class="group">${list.map(r => { const s = instState(r); return prow({ act: 'incview', attrs: `data-id="${r.id}"`, lead: `<span class="prow-ic ${tone(r.cat)}">${ico('rupee', 'sm')}</span>`, t: esc(r.title || t(r.cat)), s: esc([t(r.cat), r.party, fmtShort(r.date)].filter(Boolean).join(' · ')), tags: finBadge(s.status), amt: inr(s.total), ms: s.advance > 0 ? `${t('Advance')} ${inr(s.advance)}` : s.pending > 0 ? `${t('Pending')} ${inr(s.pending)}` : `${t('Received')} ${inr(s.paid)}` }); }).join('')}</div>` : `<div class="card">${empty(f === 'open' ? 'Nothing is waiting to be received' : 'No income recorded', f === 'open' ? 'Every income entry is fully received.' : 'Sold an old cot, newspapers or kept belongings? Record it with Add income.')}</div>`;
     return `${head('Income & payables', t('Money that comes in and money you owe'), btn('Add income', 'addinc', '', 'primary', 'plus'))}${finTabs()}
-      <div class="fgrid">${finHero(t('Received in {m}', { m: fmtYM(ym) }), inr(recvMonth), t('{n} entries', { n: all.filter(r => inMonth(r.date) || (r.payments || []).some(x => inMonth(x.date))).length }), 'ok')}${finHero(t('Still to receive'), inr(pend), pend ? t('{n} pending', { n: all.filter(r => instState(r).pending > 0).length }) : t('all received'), pend ? 'warn' : '')}</div>
+      <div class="fin-grid">${finHero(t('Received in {m}', { m: fmtYM(ym) }), inr(recvMonth), t('{n} entries', { n: all.filter(r => inMonth(r.date) || (r.payments || []).some(x => inMonth(x.date))).length }), 'ok')}${finHero(t('Still to receive'), inr(pend), pend ? t('{n} pending', { n: all.filter(r => instState(r).pending > 0).length }) : t('all received'), pend ? 'warn' : '')}</div>
       <div class="tool">${monthSel}${searchBox('inc', 'Search item or buyer')}</div><div class="tool">${chips('incf', [['all', 'This month'], ['open', 'Pending']], 'all')}</div>${rows}
       ${about('Income here is money that is not a resident\'s bill. Only what you have really received counts as income; the rest stays "pending" until it comes in.')}`;
   }
@@ -3037,7 +3047,7 @@ function finBody(tab) {
     const f = curFlt('payf', 'open'), list = all.filter(r => (f === 'open' ? instState(r).pending > 0 : f === 'done' ? instState(r).pending <= 0 : true) && needle('cred', r.party, r.title)).sort((a, b) => (instState(b).pending > 0) - (instState(a).pending > 0) || String(a.due || '9999').localeCompare(String(b.due || '9999')));
     const rows = list.length ? `<div class="group">${list.map(r => { const s = instState(r), late = r.due && r.due < today() && s.pending > 0; return prow({ act: 'credview', attrs: `data-id="${r.id}"`, lead: avatar(r.party), t: esc(r.party), s: esc([r.title, (CRED_TYPES.find(x => x[0] === r.ptype) || [0, ''])[1] && t((CRED_TYPES.find(x => x[0] === r.ptype) || [0, ''])[1]), r.due ? t('due {d}', { d: fmtShort(r.due) }) : ''].filter(Boolean).join(' · ')), tags: `${finBadge(s.status)}${late ? badge('Overdue', 'bad') : ''}`, amt: s.pending > 0 ? inr(s.pending) : inr(s.total), ms: s.pending > 0 ? `${t('of')} ${inr(s.total)}` : s.advance > 0 ? `${t('Advance')} ${inr(s.advance)}` : t('Settled') }); }).join('')}</div>` : `<div class="card">${empty(f === 'open' ? 'You owe nothing right now' : 'No payables', 'Add a vendor, a staff member or anyone you have to pay, and pay it in as many instalments as you like.')}</div>`;
     return `${head('Income & payables', t('Money that comes in and money you owe'), btn('Add payable', 'addcred', '', 'primary', 'plus'))}${finTabs()}
-      <div class="fgrid">${finHero(t('You owe'), inr(out), out ? t('{n} open', { n: all.filter(r => instState(r).pending > 0).length }) : t('all clear'), out ? 'bad' : 'ok')}${finHero(t('Paid in {m}', { m: fmtYM(ym) }), inr(paidMonth), '', '')}</div>
+      <div class="fin-grid">${finHero(t('You owe'), inr(out), out ? t('{n} open', { n: all.filter(r => instState(r).pending > 0).length }) : t('all clear'), out ? 'bad' : 'ok')}${finHero(t('Paid in {m}', { m: fmtYM(ym) }), inr(paidMonth), '', '')}</div>
       <div class="tool">${monthSel}${searchBox('cred', 'Search name or reason')}</div><div class="tool">${chips('payf', [['open', 'Outstanding'], ['done', 'Settled'], ['all', 'All']], 'open')}</div>${rows}
       ${about('A payable is money you still owe: a vendor, a staff member\'s old salary, a loan. Pay it in instalments; the pending amount goes down each time and the payment shows in the Ledger.')}`;
   }
@@ -3047,7 +3057,7 @@ function finBody(tab) {
   const IC = { resident: 'user', income: 'rupee', expense: 'cart', salary: 'users', advance: 'wallet', payable: 'clock' }, LB = { resident: 'Resident', income: 'Income', expense: 'Expense', salary: 'Salary', advance: 'Advance', payable: 'Payable' };
   const rows = list.length ? `<div class="group">${list.map(r => prow({ lead: `<span class="prow-ic ${r.sign > 0 ? 'tn1' : 'tn3'}">${ico(IC[r.k] || 'tag', 'sm')}</span>`, t: esc(r.title), s: esc([fmtShort(r.date), r.sub, r.mode ? (r.mode || '').toUpperCase() : ''].filter(Boolean).join(' · ')), tags: `<span class="lg-k ${r.k}">${esc(t(LB[r.k]))}</span>`, amt: `<b class="${r.sign > 0 ? 'ok-t' : 'bad-t'}">${r.sign > 0 ? '+' : '−'} ${inr(r.amount)}</b>`, ms: `${t('Balance')} ${inr(r.bal)}` })).join('')}</div>` : `<div class="card">${empty('No transactions', 'Nothing moved in this month.')}</div>`;
   return `${head('Income & payables', t('Money that comes in and money you owe'), btn('Download', 'ledcsv', '', '', 'download'))}${finTabs()}${monthBar(ym, 'finmon')}
-    <div class="fgrid f3"><div class="fhero ok"><div class="fh-l">${esc(t('Money in'))}</div><div class="fh-v">${inr(tt.in)}</div></div><div class="fhero warn"><div class="fh-l">${esc(t('Money out'))}</div><div class="fh-v">${inr(tt.out)}</div></div><div class="fhero ${tt.net >= 0 ? 'ok' : 'bad'}"><div class="fh-l">${esc(t('Net'))}</div><div class="fh-v">${tt.net < 0 ? '−' : ''}${inr(Math.abs(tt.net))}</div></div></div>
+    <div class="fin-grid f3"><div class="fhero ok"><div class="fh-l">${esc(t('Money in'))}</div><div class="fh-v">${inr(tt.in)}</div></div><div class="fhero warn"><div class="fh-l">${esc(t('Money out'))}</div><div class="fh-v">${inr(tt.out)}</div></div><div class="fhero ${tt.net >= 0 ? 'ok' : 'bad'}"><div class="fh-l">${esc(t('Net'))}</div><div class="fh-v">${tt.net < 0 ? '−' : ''}${inr(Math.abs(tt.net))}</div></div></div>
     <div class="tool">${searchBox('led', 'Search name or note')}</div>
     <div class="chips">${[['all', 'All'], ['in', 'In'], ['out', 'Out'], ['resident', 'Resident'], ['income', 'Income'], ['expense', 'Expense'], ['salary', 'Salary'], ['advance', 'Advance'], ['payable', 'Payable']].map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-act="flt" data-key="ledf" data-v="${k}">${esc(t(l))}</button>`).join('')}</div>${rows}
     ${about('Every rupee that moved, oldest to newest within the month, tagged by what it is. Advances, salaries, expenses, income and payments to creditors are never mixed up. Money you only promised, or bills you have not paid yet, are not in here until they move.')}`;

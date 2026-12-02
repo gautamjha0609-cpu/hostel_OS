@@ -431,13 +431,16 @@ function mealRow(r, date, m) {
   const [cls, label] = leave ? ['info', 'On leave'] : sk ? ['bad', 'Skipped'] : tf ? ['warn', 'Tiffin'] : ['ok', 'Eating'];
   const acts = leave || r.food === false ? '' : `<div class="mealc-acts">${mess.tiffin ? `<button class="btn sm ${tf ? 'primary' : ''}" data-act="rtif" data-date="${date}" data-meal="${m.k}" aria-pressed="${tf}" title="${esc(tf ? t('Tap to cancel the tiffin for this day') : t('Tap to take a tiffin this day'))}" ${topen ? '' : 'disabled'}>${ico('pack', 'sm')}${esc(t('Tiffin'))}${tf ? ' ' + ico('check', 'xs') : ''}</button>` : ''}${mess.skip ? `<button class="btn sm ${sk ? 'bad' : ''}" data-act="rskip" data-date="${date}" data-meal="${m.k}" ${open ? '' : 'disabled'}>${ico('skip', 'sm')}${esc(t(sk ? 'Skipped' : 'Skip'))}</button>` : ''}</div>`;
   const planTag = byPlan ? `<span class="mealc-plan">${ico('cal', 'xs')} ${esc(t('From your weekly plan'))}</span>` : '';
+  // A locked meal says WHEN it closed and WHY, so nobody is left guessing: the tiffin and the skip close at different times.
+  const closedAt = !topen && mess.tiffin ? `${fmtTime(m.tCutoff)}${m.tPrev ? ' ' + t('previous day') : ''}` : `${fmtTime(m.cutoff)}${m.prev ? ' ' + t('previous day') : ''}`;
   const when = leave ? '' : open
     ? `<span class="mealc-when">${ico('clock', 'sm')}${esc(t('Change till {t}', { t: `${fmtTime(m.cutoff)}${m.prev ? ' ' + t('previous day') : ''}` }))}</span>`
-    : `<span class="mealc-when lock">${ico('lock', 'sm')}${esc(t('Locked'))}</span>`;
+    : `<span class="mealc-when lock">${ico('lock', 'sm')}${esc(t('Closed at {t}', { t: closedAt }))}</span>`;
+  const heldTag = tf && !topen && !byPlan ? `<span class="mealc-plan">${ico('pack', 'xs')} ${esc(t('Tiffin was already on for this meal. Changes closed at {t}.', { t: closedAt }))}</span>` : '';
   return `<div class="mealc ${sk ? 'is-skip' : ''}">
     <div class="mealc-top"><span class="mealc-ic">${ico(icn)}</span><div class="mealc-t"><b>${esc(mealName(m.k))}</b><span>${fmtTime(m.time)}</span></div><span class="badge ${cls}">${esc(t(label))}</span></div>
     <div class="mealc-dishes">${dishes.length ? dishes.map(x => `<i>${esc(x)}</i>`).join('') : `<em>${esc(t('Menu not set'))}</em>`}</div>
-    ${planTag}<div class="mealc-foot">${when}${acts}</div>
+    ${planTag}${heldTag}<div class="mealc-foot">${when}${acts}</div>
   </div>`;
 }
 PAGES['r-meals'] = {
@@ -486,7 +489,8 @@ A.rtifplan = el => {
       $$('input[name^="tp_"]:checked', f).forEach(i => { const [, k, d] = i.name.split('_'); (plan[+d] = plan[+d] || []).push(k); });
       $$('input[name^="sp_"]:checked', f).forEach(i => { const [, k, d] = i.name.split('_'); (skip[+d] = skip[+d] || []).push(k); });
       setTifPlan(r.id, S().mess.tiffin !== false ? plan : undefined, S().mess.skip !== false ? skip : undefined);
-      toast(Object.keys(plan).length || Object.keys(skip).length ? t('Weekly plan saved') : t('Weekly plan cleared'), 'ok'); render();
+      if (TIF_PINNED.length) toast(t('{m} stays as it was: the time to change it has passed', { m: TIF_PINNED.map(x => `${fmtShort(x.date)} ${mealName(x.meal)}`).join(', ') }), 'warn');
+      else toast(Object.keys(plan).length || Object.keys(skip).length ? t('Weekly plan saved') : t('Weekly plan cleared'), 'ok'); render();
     },
   });
   setTimeout(() => { const m = $('.modal') || document; tpRefresh(m); if (el && el.dataset && el.dataset.tab === 'sp') { const b = $('.tp-tab[data-t="sp"]', m); if (b) A.tptab(b); } }, 30);

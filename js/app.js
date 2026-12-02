@@ -49,7 +49,9 @@ function navGroups() {
   if (c.role === 'super' && !c.hostelId) return [['', [['admin', 'Clients & hostels', 'building'], ['admin-pv', 'Police verification', 'shield'], ['admin-users', 'All users', 'users'], ['admin-usage', 'Usage & health', 'chart']]]];
   if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry')).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];
   if (c.role === 'emitra') return [['', [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']]]];
-  const sec = (title, keys) => [title, keys.filter(k => can(k)).map(k => [k, MOD[k] ? MOD[k].l : k, MOD[k] ? MOD[k].icon : 'circle'])];
+  const dishesOn = () => can('kitchen') && (S().mess || {}).trackStock !== false;
+  // the kitchen has four pages of its own, one menu entry each
+  const sec = (title, keys) => [title, keys.filter(k => can(k)).flatMap(k => k === 'mess' ? MESS_PAGES.filter(p => p[0] !== 'mess-dishes' || dishesOn()) : [[k, MOD[k] ? MOD[k].l : k, MOD[k] ? MOD[k].icon : 'circle']])];
   return [
     sec('', ['home', 'inbox']),
     sec('Stay & money', ['inquiries', 'rooms', 'residents', 'payments', 'electricity', 'expenses']),
@@ -63,7 +65,7 @@ function bottomNav() {
   if (c.role === 'emitra') return [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']];
   if (c.role === 'super' && !c.hostelId) return [['admin', 'Clients', 'building'], ['admin-users', 'Users', 'users'], ['admin-usage', 'Usage', 'chart'], ['me', 'Profile', 'user']];
   const flat = navGroups().flatMap(g => g[1]);
-  const pref = isAdmin() ? ['home', 'residents', 'payments', 'inbox'] : flat.map(x => x[0]);
+  const pref = isAdmin() ? ['home', 'residents', 'payments', 'inbox'] : flat.some(x => x[0] === 'mess-skips') ? ['mess', 'mess-menu', 'mess-skips', 'kitchen'] : flat.map(x => x[0]);
   const main = pref.map(k => flat.find(x => x[0] === k)).filter(Boolean).slice(0, 4);
   // More people have one hostel than several. Only the ones with several get the switcher here (like the
   // account switcher in Instagram); it shows the hostel they are in right now. The menu stays in the header.
