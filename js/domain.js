@@ -3934,7 +3934,10 @@ function onLeave(resId, date) { return Store.all('leave').some(l => l.resId === 
 function tellKitchen(resId, date, mealK, what) {
   const r = resById(resId); if (!r) return;
   const o = { title: `${t(what === 'Skip' ? 'Meal skipped' : 'Tiffin requested')} · ${r.name}`, body: `${mealName(mealK)} · ${fmtShort(date)} · ${t('Room')} ${roomName(r.roomId)}`, link: 'mess-skips' };
-  try { notify({ to: 'cook', ...o }); notify({ to: 'admin', ...o }); } catch (e) { /* a missed alert must never block the resident */ }
+  // Only the cook, and only for today or tomorrow: that is when a change alters what goes in the pot. Later dates simply show
+  // on the Skips & tiffins page (it updates by itself), so they do not need a notification row each.
+  if (date > addDays(today(), 1)) return;
+  try { notify({ to: 'cook', ...o }); } catch (e) { /* a missed alert must never block the resident */ }
 }
 function toggleSkip(resId, date, mealK, force) {
   const id = skipId(resId, date, mealK), cur = Store.get(id);

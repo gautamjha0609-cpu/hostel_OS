@@ -741,9 +741,9 @@ const Store = {
   RES_POLL_MIN: 180e3,
   RES_POLL_MAX: 600e3,
   // While the live channel (Realtime) is connected, every change already arrives by itself, so polling is only a safety net.
-  LIVE_POLL: 900e3,
+  LIVE_POLL: 120e3, RES_LIVE_POLL: 300e3,
   pollDelay() {
-    if (typeof Live !== 'undefined' && Live.up) return this.LIVE_POLL;
+    if (typeof Live !== 'undefined' && Live.up) return typeof isResident === 'function' && !!this.ctx && isResident() ? this.RES_LIVE_POLL : this.LIVE_POLL;
     const res = typeof isResident === 'function' && !!this.ctx && isResident();
     const lo = res ? this.RES_POLL_MIN : this.POLL_MIN, hi = res ? this.RES_POLL_MAX : this.POLL_MAX;
     return Math.min(hi, lo * Math.pow(2, Math.min(this.idleMisses, 3)));
@@ -828,50 +828,56 @@ const Store = {
  * app already does. Row-level security applies to the stream, so a login only hears about its own data.
  * If the socket cannot be opened (offline, a blocked network) nothing breaks: polling still runs. */
 const Live = {
-  ws: null, up: false, ref: 0, hb: null, retry: 0, rt: null, key: '', tok: '', timers: {},
-  topic: 'realtime:sarvlekh-live',
+  ws: null, up: false, ref: 0, hb: null, retry: 0, rt: null, key: '', tok: '', timers: {}, joined: {},
+  /* Doorbell channels (Supabase Realtime Broadcast, private). The database rings only for what someone must see at once
+   * (a UPI claim, a new application, a visitor at the gate, a complaint, a skip or tiffin, a payment, a notification):
+   *   h:<hostel id>            owner, manager and staff of the hostel
+   *   r:<hostel id>:<res id>   one resident (their payment confirmed, their visitor, a reply to them)
+   * The bell carries no data; the app answers with its normal delta sync. Everything else (menus, rooms, bills, settings)
+   * comes with the regular background sync a minute or two later, and your own changes show on your screen at once. */
+  topics() {
+    const c = Store.ctx || {};
+    if (!c.hostelId) return [];                                   // super admin without a hostel: background sync only
+    if (c.role === 'resident') return c.refId ? [`r:${c.hostelId}:${c.refId}`] : [];
+    return [`h:${c.hostelId}`];
+  },
   watch() {
     if (!CLOUD || typeof WebSocket === 'undefined' || !Cloud.session) return;
-    const c = Store.ctx || {}, h = Store.hostel(), key = [Backend.uid(), c.hostelId || '', (h && h.org_id) || c.orgId || ''].join('|');
+    const tp = this.topics(), key = [Backend.uid(), ...tp].join('|');
+    if (!tp.length) { this.close(); return; }
     if (key === this.key && this.ws && this.ws.readyState <= 1) return;
     this.key = key; this.close(true); this.open();
   },
-  close(keep) { clearInterval(this.hb); clearTimeout(this.rt); this.up = false; if (this.ws) { this.ws.onclose = null; try { this.ws.close(); } catch (e) { /* already closed */ } this.ws = null; } if (!keep) this.key = ''; },
-  tables() {
-    const c = Store.ctx || {}, h = Store.hostel(), org = (h && h.org_id) || c.orgId, uid = Backend.uid(), sup = !!(Store.me && Store.me.is_super);
-    const t = (table, filter) => ({ event: '*', schema: 'public', table, ...(filter ? { filter } : {}) });
-    const out = [];
-    if (c.hostelId) out.push(t('docs', 'hostel_id=eq.' + c.hostelId));
-    if (uid) out.push(t('members', 'user_id=eq.' + uid));
-    if (sup && !c.hostelId) { out.push(t('hostels')); out.push(t('orgs')); }
-    else { if (c.hostelId) out.push(t('hostels', 'id=eq.' + c.hostelId)); if (org) out.push(t('orgs', 'id=eq.' + org)); }
-    return out;
-  },
+  close(keep) { clearInterval(this.hb); clearTimeout(this.rt); this.up = false; this.joined = {}; if (this.ws) { this.ws.onclose = null; try { this.ws.close(); } catch (e) { /* already closed */ } this.ws = null; } if (!keep) this.key = ''; },
   send(o) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({ ref: String(++this.ref), ...o })); },
   async open() {
     let token; try { token = await Cloud.token(); } catch (e) { return this.later(); }
+    const tp = this.topics(); if (!tp.length) return;
     const ws = this.ws = new WebSocket(CFG.SUPABASE_URL.replace(/^http/, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(CFG.SUPABASE_ANON_KEY) + '&vsn=1.0.0');
     ws.onopen = () => {
       this.tok = token;
-      this.send({ topic: this.topic, event: 'phx_join', payload: { config: { broadcast: { self: false }, presence: { key: '' }, postgres_changes: this.tables() }, access_token: token } });
+      for (const t of tp) this.send({ topic: 'realtime:' + t, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: true }, access_token: token } });
       this.hb = setInterval(() => {
         this.send({ topic: 'phoenix', event: 'heartbeat', payload: {} });
-        const s = Cloud.session; if (s && s.access_token !== this.tok) { this.tok = s.access_token; this.send({ topic: this.topic, event: 'access_token', payload: { access_token: s.access_token } }); }
+        const s = Cloud.session; if (s && s.access_token !== this.tok) { this.tok = s.access_token; for (const t of tp) this.send({ topic: 'realtime:' + t, event: 'access_token', payload: { access_token: s.access_token } }); }
       }, 25000);
     };
     ws.onmessage = e => {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
-      if (m.event === 'phx_reply' && m.topic === this.topic) {
-        if (m.payload && m.payload.status === 'ok') { this.up = true; this.retry = 0; this.note('docs'); this.note('meta'); }   // catch up on anything missed while it was down
-        else { this.up = false; }
-      } else if (m.event === 'postgres_changes') {
-        const d = m.payload && m.payload.data; if (d && d.table) this.note(d.table === 'docs' ? 'docs' : 'meta');
+      const t = String(m.topic || '').replace(/^realtime:/, '');
+      if (m.event === 'phx_reply' && tp.includes(t)) {
+        if (m.payload && m.payload.status === 'ok') { this.joined[t] = true; this.up = tp.every(x => this.joined[x]); this.retry = 0; this.note('docs'); this.note('meta'); }   // catch up on anything missed while it was down
+        else { this.joined[t] = false; this.up = false; }
+      } else if (m.event === 'broadcast' && tp.includes(t)) {
+        this.note('docs');
+      } else if ((m.event === 'phx_error' || m.event === 'phx_close') && tp.includes(t)) {
+        this.joined[t] = false; this.up = false;
       }
     };
-    ws.onclose = () => { this.up = false; clearInterval(this.hb); this.later(); };
+    ws.onclose = () => { this.up = false; this.joined = {}; clearInterval(this.hb); this.later(); };
     ws.onerror = () => { try { ws.close(); } catch (e) { /* closing anyway */ } };
   },
-  later() { clearTimeout(this.rt); if (!Cloud.session) return; this.retry++; this.rt = setTimeout(() => this.open(), Math.min(30000, 1000 * Math.pow(2, Math.min(this.retry, 5)))); },
+  later() { clearTimeout(this.rt); if (!Cloud.session || document.hidden) return; this.retry++; this.rt = setTimeout(() => this.open(), Math.min(30000, 1000 * Math.pow(2, Math.min(this.retry, 5)))); },
   // Many rows can change in one go (a bulk bill run); wait a moment and do the work once.
   note(what) {
     clearTimeout(this.timers[what]);

@@ -906,7 +906,7 @@ const softRefresh = async () => {
   if (!Store.ctx || !Store.ctx.hostelId || document.hidden) return;
   try { await Store.sync(); } catch (e) { console.warn(e); }
   // Settings and modules (the platform admin's changes) normally arrive live; without the live channel, fetch them here
-  if (CLOUD && (!Live.up || Date.now() - Store.metaAt > 600e3)) { try { await Store.refreshMeta(); } catch (e) { console.warn(e); } }
+  if (CLOUD && (!Live.up || Date.now() - Store.metaAt > 300e3)) { try { await Store.refreshMeta(); } catch (e) { console.warn(e); } }
 };
 // An app that has been in the background for a while gives its live connection back (free plans allow only 200 at once, and a phone keeps
 // the page alive for hours). Coming back reconnects at once and catches up on anything missed, so nothing is lost and nobody notices.
