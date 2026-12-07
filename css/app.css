@@ -2055,3 +2055,13 @@ input:not(:placeholder-shown):not([type=file]):not([type=checkbox]):not([type=ra
 .pvname{all:unset;cursor:pointer;font-weight:700;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}.pvname:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:4px}
 .pvcert-view img{display:block;max-width:100%;height:auto;margin:0 auto;border-radius:10px}.pvcert-view iframe{display:block;width:100%;height:65vh;border:0;border-radius:10px;background:#fff}
 .onbqr{max-width:240px;margin:0 auto;background:#fff;padding:10px;border-radius:14px}.onbqr svg{display:block;width:100%;height:auto}
+
+/* ---------- Usage & health: plan advisor ---------- */
+.hl-adv{display:flex;flex-direction:column;gap:10px;border-left:4px solid var(--ok)}
+.hl-adv.warn{border-left-color:var(--warn)}.hl-adv.bad{border-left-color:var(--bad)}
+.hl-adv-ic{flex:none;width:40px;height:40px;border-radius:14px;display:grid;place-items:center;background:var(--ok-bg);color:var(--ok)}
+.hl-adv.warn .hl-adv-ic{background:var(--warn-bg);color:var(--warn)}.hl-adv.bad .hl-adv-ic{background:var(--bad-bg);color:var(--bad)}
+.hl-why{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.hl-why li.bad{color:var(--bad)}.hl-why li.warn{color:var(--warn)}
+.hl-cost{font-size:12.5px;color:var(--muted);line-height:1.45}
+.hl-adv .btn{align-self:flex-start}

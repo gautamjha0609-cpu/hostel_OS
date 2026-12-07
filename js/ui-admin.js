@@ -1054,7 +1054,7 @@ function healthSignals() {
     add({ k: 'ram', group: 'Server', label: 'Memory (RAM)', icon: 'chart', pct: ramP, level: worse(lvl(ramP, 85, 95), lvl(swapP, 25, 50)),
       value: `${mb(m.used)} of ${mb(m.total)} MB used`, sub: `${t('Swap (spill-over memory on disk)')}: ${mb(m.swapUsed)} of ${mb(m.swapTotal)} MB (${Math.round(swapP)}%)`,
       info: t('Memory is where the database keeps what it is working on. When it runs out the server spills onto the disk (swap) and everything slows down. Example: 70% RAM used is normal; swap above 25% means the server is short of memory.'),
-      act: swapP >= 25 ? t('The server is already using swap: memory is tight. Move the database to the next compute size before more hostels go live.') : ramP >= 85 ? t('Memory is nearly full. Plan a compute upgrade.') : '', link: HEALTH_LINKS.supaCompute, linkL: t('Change compute size'),
+      act: swapP >= 50 ? t('More than half of the swap is in use: the server is short of memory. Move to the next compute size (Micro, 1 GB).') : swapP >= 25 ? t('Some swap is in use, which is usual on the smallest server. Watch it: upgrade when it passes half, or when paying hostels grow.') : ramP >= 85 ? t('Memory is nearly full. Plan a compute upgrade.') : '', link: HEALTH_LINKS.supaCompute, linkL: t('Change compute size'),
       stat: `${m.total ? Math.round(m.total / 1048576) : '?'} MB ${t('server')}` });
     const c = sp.cpu, cpuP = c.now;
     add({ k: 'cpu', group: 'Server', label: 'Processor (CPU)', icon: 'bolt', pct: cpuP, level: lvl(cpuP, 70, 90),
@@ -1088,7 +1088,58 @@ function healthSignals() {
     add({ k: 'cfcpu', group: 'Cloudflare', label: 'Server time per call', icon: 'clock', pct: cpuMs / HEALTH_PLAN.cfCpuMs * 100, level: lvl(cpuMs / HEALTH_PLAN.cfCpuMs * 100, 70, 95), value: `${(cf.cpuP50 / 1000).toFixed(1)} ms ${t('typical')} · ${cpuMs.toFixed(1)} ms ${t('slowest 1%')}`, sub: t('The free plan cuts a call off at 10 ms of processing.'),
       info: t('How long the server works on one call (waiting for the database is not counted). Example: 2 ms is great; close to 10 ms, calls start to fail on the free plan.'), act: cpuMs >= 7 ? t('Calls are close to the 10 ms free limit. Workers Paid has no such cut-off.') : '', link: HEALTH_LINKS.cfPlan, linkL: t('Workers plans') });
   }
+  // ---- what the metrics endpoint alone cannot tell: memory promised, live-update load, quiet days, backups, heavy rows
+  if (sp && sp.memory && sp.memory.committed && sp.memory.commitLimit) {
+    const m = sp.memory, cp = m.committed / m.commitLimit * 100, swapP = m.swapTotal ? m.swapUsed / m.swapTotal * 100 : 0;
+    add({ k: 'commit', group: 'Server', label: 'Memory promised (commitment)', icon: 'layers', pct: Math.min(100, cp), level: cp >= 130 || (cp >= 100 && swapP >= 50) ? 'bad' : cp >= 90 ? 'warn' : 'ok',
+      value: `${gb(m.committed)} of ${gb(m.commitLimit)} GB (${Math.round(cp)}%)`, sub: t('What all programs have reserved, not what they use. The limit is memory + swap.'),
+      info: t('Like table bookings in a restaurant: programs book memory they may never use. Near or a little above 100% is common on the smallest server and harmless while real use stays low. Far above, together with heavy swap, the server can run out and restart the database for a few seconds.'),
+      act: cp >= 130 || (cp >= 100 && swapP >= 50) ? t('Bookings are far above what the server has and swap is heavy. Move to the next compute size (Micro, 1 GB) before more hostels go live.') : cp >= 90 ? t('Normal on the smallest server. No action while RAM used stays low and swap stays under half; upgrade compute when paying hostels grow.') : '',
+      link: HEALTH_LINKS.supaCompute, linkL: t('Change compute size') });
+  }
+  const us = hd && hd.usage;
+  if (us) {
+    const ls = +us.realtime_listeners || 0;
+    add({ k: 'rt', group: 'Database', label: 'Live updates', icon: 'bolt', pct: ls ? 60 : 5, level: ls ? 'warn' : 'ok', noBar: true,
+      value: ls ? t('{n} old apps listen to every change', { n: ls }) : t('Doorbell only'), sub: t('{b} bells in 24 h · {c} live connections · {d} database connections', { b: us.bells_24h || 0, c: us.realtime_conns || 0, d: us.db_conns || 0 }),
+      info: t('The app is told about important changes by a small bell (payments, applications, visitors). An app from before the update instead listens to every change, which costs the database the most work.'),
+      act: ls ? t('Some phones still run the old version. Ask them to close and reopen the app; it updates itself.') : '' });
+    if (us.last_activity) {
+      const quiet = Math.max(0, (Date.now() - new Date(us.last_activity).getTime()) / 864e5);
+      add({ k: 'pause', group: 'Plan', label: 'Days without activity', icon: 'clock', pct: Math.min(100, quiet / 7 * 100), level: quiet >= 6 ? 'bad' : quiet >= 4 ? 'warn' : 'ok',
+        value: quiet < 1 ? t('Active today') : t('{n} days quiet', { n: Math.floor(quiet) }), sub: t('Last change {a}', { a: ago(us.last_activity) }),
+        info: t('The free Supabase plan pauses a project after 7 days without activity; the app then stops until it is resumed from the dashboard. Paid plans never pause.'),
+        act: quiet >= 4 ? t('Open any hostel and save something (or upgrade to Pro) so the project is not paused.') : '', link: HEALTH_LINKS.supaPlan, linkL: t('Upgrade plan') });
+    }
+    const bAge = us.newest_backup ? (Date.now() - new Date(us.newest_backup).getTime()) / 864e5 : null;
+    add({ k: 'backup', group: 'Plan', label: 'Latest backup', icon: 'folder', pct: bAge == null ? 100 : Math.min(100, bAge / 14 * 100), level: bAge == null || bAge >= 14 ? 'bad' : bAge >= 8 ? 'warn' : 'ok', noBar: true,
+      value: bAge == null ? t('No backup yet') : t('{n} days old', { n: Math.floor(bAge) }), sub: t('{m} MB of backup files · weekly, made by the nightly job', { m: us.backup_mb || 0 }),
+      info: t('The free plan keeps no backups of its own, so the nightly job writes one file per hostel each week. Pro adds daily backups by Supabase itself.'),
+      act: bAge == null || bAge >= 8 ? t('The weekly backup is late. Press "Back up now" below and check the nightly job logs.') : '', link: HEALTH_LINKS.cfLogs, linkL: t('Open live logs') });
+    const cm = +us.claim_mb || 0;
+    if (cm >= 2) add({ k: 'claims', group: 'Database', label: 'Payment screenshots in the database', icon: 'alert', pct: Math.min(100, cm / 20 * 100), level: cm >= 10 ? 'bad' : 'warn',
+      value: `${cm} MB`, sub: t('They travel with every sync, so they cost bandwidth.'), info: t('UPI proof screenshots are stored inside the records. Above a few MB they make every phone download more.'),
+      act: t('Move the screenshots to file storage (a small change in the app).') });
+  }
   return { list: out, snaps };
+}
+// The decision a DevOps person would give: stay, plan, or upgrade now, and exactly why.
+function planAdvice(list, us) {
+  const by = k => list.find(m => m.k === k) || {};
+  const now = [], soon = [];
+  if (by('ram').level === 'bad') now.push(t('RAM is nearly full or swap is heavy'));
+  if (by('commit').level === 'bad') now.push(t('Memory promised is far above what the server has, with heavy swap'));
+  if (by('cpu').level === 'bad') now.push(t('Processor busy above 90%'));
+  if (by('dbsize').level === 'bad' || by('files').level === 'bad') now.push(t('Free storage almost full'));
+  if (by('pause').level === 'bad') now.push(t('Project close to the 7-day pause of the free plan'));
+  if (by('ram').level === 'warn' || by('commit').level === 'warn') soon.push(t('Memory is tight on the smallest server'));
+  if (by('dbsize').level === 'warn' || by('files').level === 'warn') soon.push(t('Storage above 70%'));
+  if (us && +us.residents_active >= 300) soon.push(t('{n} active residents: daily backups and no pausing matter now', { n: us.residents_active }));
+  const liveHostels = ((adm.data || {}).stats || []).filter(x => +x.residents > 0).length;   // hostels that really have people in them, not test ones
+  if (liveHostels >= 5) soon.push(t('{n} hostels with residents', { n: liveHostels }));
+  const level = now.length ? 'bad' : soon.length ? 'warn' : 'ok';
+  return { level, now, soon, title: level === 'bad' ? t('Upgrade now: Supabase Pro + Micro compute') : level === 'warn' ? t('Plan the upgrade (no rush)') : t('Stay on the free plan'),
+    why: level === 'ok' ? t('Everything fits comfortably. Upgrade when 3 to 5 hostels pay, or a client asks for daily backups.') : '' };
 }
 const HL_COL = { ok: 'ok', warn: 'warn', bad: 'bad', na: 'mute' };
 // "Everything fine" or the few things to do, worst first.
@@ -1120,7 +1171,7 @@ function healthPanel() {
     ${when ? `<p class="xs muted" style="margin:-4px 2px 10px">${esc(when)}</p>` : ''}${h.error ? `<div class="note bad" style="margin-bottom:10px">${esc(h.error)}</div>` : ''}
     ${sb === undefined || (hd && sb && !sb.ok) ? `<div class="note warn" style="margin-bottom:10px">${esc(t('Server numbers could not be read'))}${sb && sb.error ? ': ' + esc(sb.error) : ''}</div>` : ''}`;
   const next = v.items.length ? `<div class="group-t">${esc(t('What to do'))}</div><div class="group">${v.items.map(m => li({ icon: m.level === 'bad' ? 'alert' : 'clock', ic: HL_COL[m.level], t: `${t(m.label)} · ${m.value}`, d: m.act || m.sub, chev: false, end: m.link ? `<a class="btn sm" data-act="noop" href="${m.link}" target="_blank" rel="noopener">${esc(m.linkL || t('Open'))}</a>` : '' })).join('')}</div>` : '';
-  const groups = ['Server', 'Database', 'Cloudflare'].map(g => { const xs = list.filter(m => m.group === g); return xs.length ? `<div class="group-t">${esc(t(g === 'Server' ? 'Database server' : g === 'Database' ? 'Database & storage' : 'Cloudflare app server'))}</div><div class="hl-grid">${xs.map(healthCard).join('')}</div>` : ''; }).join('');
+  const groups = ['Server', 'Database', 'Plan', 'Cloudflare'].map(g => { const xs = list.filter(m => m.group === g); return xs.length ? `<div class="group-t">${esc(t(g === 'Server' ? 'Database server' : g === 'Database' ? 'Database & storage' : g === 'Plan' ? 'Free plan rules' : 'Cloudflare app server'))}</div><div class="hl-grid">${xs.map(healthCard).join('')}</div>` : ''; }).join('');
   const setup = cf && !cf.configured ? `<div class="card hl-setup"><b>${ico('globe', 'sm')} ${esc(t('Connect Cloudflare (2 minutes, once)'))}</b>
       <p class="sm muted" style="margin:6px 0 10px">${esc(t('Requests, errors and server time come from Cloudflare. It needs a read-only token. Nothing can be changed with it.'))}</p>
       <ol class="hl-steps"><li>${esc(t('Open the token page and press'))} <b>Create Token → Create Custom Token</b>. <a data-act="noop" href="${HEALTH_LINKS.cfToken}" target="_blank" rel="noopener">${esc(t('Open token page'))} →</a></li>
@@ -1135,7 +1186,18 @@ function healthPanel() {
     li({ icon: 'rupee', ic: 'ok', t: t('Cloudflare: Workers plan'), d: t('Paid plan removes the daily request limit and the 10 ms cut-off.'), act: 'noop', tag: 'a', attrs: `href="${HEALTH_LINKS.cfPlan}" target="_blank" rel="noopener"` }),
     li({ icon: 'wallet', ic: 'info', t: t('Cloudflare: billing & credit card'), d: t('Add or change the card, see invoices.'), act: 'noop', tag: 'a', attrs: `href="${HEALTH_LINKS.cfBill}" target="_blank" rel="noopener"` }),
   ].join(''));
-  return `${verdict}${next}${groups}${setup}${ups}`;
+  const pa = planAdvice(list, hd && hd.usage);
+  const advisor = `<div class="group-t">${esc(t('Plan advisor'))}</div><div class="card hl-adv ${pa.level}"><div class="row nw" style="gap:12px;align-items:center"><span class="hl-adv-ic">${ico(pa.level === 'ok' ? 'check' : pa.level === 'warn' ? 'clock' : 'alert')}</span><div><b>${esc(pa.title)}</b>${pa.why ? `<div class="sm muted">${esc(pa.why)}</div>` : ''}</div></div>
+    ${pa.now.length || pa.soon.length ? `<ul class="hl-why">${[...pa.now.map(x => `<li class="bad">${esc(x)}</li>`), ...pa.soon.map(x => `<li class="warn">${esc(x)}</li>`)].join('')}</ul>` : ''}
+    <div class="hl-cost">${esc(t('Supabase Pro is $25 a month and includes the Micro server (1 GB memory), daily backups and no pausing. Cloudflare Workers Paid ($5) is needed only at about 10 to 15 hostels, for the nightly backup job.'))}</div>
+    ${pa.level !== 'ok' ? `<a class="btn sm primary" data-act="noop" href="${HEALTH_LINKS.supaPlan}" target="_blank" rel="noopener">${esc(t('Open Supabase plans'))}</a>` : ''}</div>`;
+  const guard = group('Cost guard', [
+    li({ icon: 'shield', ic: 'ok', t: t('Free plans cannot bill you'), d: t('On the free plans Supabase and Cloudflare stop or slow down at the limit; they never charge. A bill is possible only after you upgrade.'), chev: false }),
+    li({ icon: 'wallet', ic: 'info', t: t('After upgrading Supabase: keep the Spend Cap ON'), d: t('With the cap on, going over the included bandwidth or storage is limited instead of billed. Only the compute size you pick changes the bill.'), act: 'noop', tag: 'a', attrs: `href="${HEALTH_LINKS.supaBill}" target="_blank" rel="noopener"` }),
+    li({ icon: 'bell', ic: 'info', t: t('After upgrading Cloudflare: turn on usage alerts'), d: t('A billing notification tells you before extra requests cost money.'), act: 'noop', tag: 'a', attrs: `href="${HEALTH_LINKS.cfBill}" target="_blank" rel="noopener"` }),
+    li({ icon: 'mail', ic: 'warn', t: t('E-mail: the free Resend plan sends 100 mails a day'), d: t('A bulk e-mail to more than 100 residents in one day stops at 100. The paid plan is $20 a month.'), chev: false }),
+  ].join(''));
+  return `${verdict}${next}${advisor}${groups}${setup}${guard}${ups}`;
 }
 A.admhealth = () => admHealthLoad(true);
 A.copycmd = async el => { const c = document.getElementById('hlCmd'); try { await navigator.clipboard.writeText(c.textContent); toast(t('Copied. Paste it in PowerShell.')); } catch (e) { toast(t('Select the command and copy it'), 'warn'); } };

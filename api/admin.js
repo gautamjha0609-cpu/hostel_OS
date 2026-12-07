@@ -197,7 +197,7 @@ async function supabaseHealth() {
   return {
     ok: true, at: new Date().toISOString(),
     cpu: { now: cpuNow, sinceBoot, cores: c2.cores, load1: pv(b, 'node_load1'), load5: pv(b, 'node_load5'), load15: pv(b, 'node_load15') },
-    memory: { total: memTotal, available: memAvail, used: memTotal != null && memAvail != null ? memTotal - memAvail : null, swapTotal, swapUsed: swapTotal != null && swapFree != null ? swapTotal - swapFree : null },
+    memory: { total: memTotal, available: memAvail, used: memTotal != null && memAvail != null ? memTotal - memAvail : null, swapTotal, swapUsed: swapTotal != null && swapFree != null ? swapTotal - swapFree : null, committed: pv(b, 'node_memory_Committed_AS_bytes'), commitLimit: pv(b, 'node_memory_CommitLimit_bytes') },
     disk: { data: fs_('/data'), root: fs_('/') },
     database: { sizeBytes: pv(b, 'pg_database_size_bytes', l => l.datname === 'postgres'), cacheHit: hit + read > 0 ? hit / (hit + read) * 100 : null, deadlocks: psum(b, 'pg_stat_database_deadlocks_total'), rollbacks: psum(b, 'pg_stat_database_xact_rollback_total'), commits: psum(b, 'pg_stat_database_xact_commit_total'), tempBytes: psum(b, 'pg_stat_database_temp_bytes_total'), up: pv(b, 'pg_up') === 1, restarts: pv(b, 'postgresql_restarts_total') },
     pooler: { clients: usedClients, max: maxClients },
@@ -388,8 +388,8 @@ const actions = {
   async health(b, me) {
     if (!me.isSuper) throw new HttpError(403, 'Super admin only');
     if (_healthCache && Date.now() - _healthCache.t < 20000 && !b.fresh) return _healthCache.v;
-    const [sbR, cfR] = await Promise.allSettled([supabaseHealth(), cloudflareHealth()]);
-    const v = { supabase: sbR.status === 'fulfilled' ? sbR.value : { ok: false, error: (sbR.reason && sbR.reason.message) || 'failed' }, cloudflare: cfR.status === 'fulfilled' ? cfR.value : { configured: true, error: (cfR.reason && cfR.reason.message) || 'failed' }, accountId: process.env.CLOUDFLARE_ACCOUNT_ID || CF_ACCOUNT_DEFAULT };
+    const [sbR, cfR, stR] = await Promise.allSettled([supabaseHealth(), cloudflareHealth(), rest('rpc/platform_health_stats', '', { method: 'POST', body: {} })]);
+    const v = { usage: stR.status === 'fulfilled' && stR.value && typeof stR.value === 'object' ? stR.value : null, supabase: sbR.status === 'fulfilled' ? sbR.value : { ok: false, error: (sbR.reason && sbR.reason.message) || 'failed' }, cloudflare: cfR.status === 'fulfilled' ? cfR.value : { configured: true, error: (cfR.reason && cfR.reason.message) || 'failed' }, accountId: process.env.CLOUDFLARE_ACCOUNT_ID || CF_ACCOUNT_DEFAULT };
     _healthCache = { t: Date.now(), v };
     return v;
   },
