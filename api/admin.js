@@ -20,6 +20,8 @@ const { URL_, KEY, HttpError, sb, rest, uuid, optUuid, caller, limit, clientIp, 
 const Cashfree = require('./_cashfree.js');
 const Mail = require('./_email.js');
 const Pdf = require('./_pdf.js');
+const Onb = require('./_onboarding.js');
+const { verificationActions } = require('./_verification.js');
 
 const sbUrl = () => (process.env.SUPABASE_URL || URL_ || '').replace(/\/$/, '');
 const sbKey = () => process.env.SUPABASE_SERVICE_ROLE_KEY || KEY || '';
@@ -1169,6 +1171,9 @@ const actions = {
 
 
 // Sends ONE resident mail (already authorised by the caller): SMTP if configured, otherwise the mail provider.
+// Central onboarding, police verification, verification agents and the inquiry CRM (api/_verification.js).
+Object.assign(actions, verificationActions({ makeUser }));
+
 async function deliverResidentMail(b, me) {
   const email = String(b.email || b.to || '').trim().toLowerCase();
   if (!isValidEmail(email)) throw new HttpError(400, 'Valid recipient email required');
@@ -1307,7 +1312,16 @@ async function sweepPaymentLogs(retentionDays = 90) {
  * when complete. Restore: scripts/restore.js.
  */
 const zlib = require('zlib');
-const BACKUP_BUDGET_MS = 6500;
+/* Cost controls (env, all optional):
+ *   BACKUP_ENABLED=0       no per-hostel export at all (Supabase Pro keeps its own daily backups + PITR add-on)
+ *   BACKUP_EVERY_DAYS=30   export each hostel once a month instead of weekly (default 7). At 1,000 hostels a weekly
+ *                          export re-reads every record of every hostel every week: ~4x the database egress of monthly.
+ *   BACKUP_BUDGET_MS       time the nightly run may spend on exports (default 6500 ms, the old Vercel limit; a Cloudflare
+ *                          cron may run for minutes, so 60000 there clears a 1,000-hostel backlog in days, not months).
+ * The budget is counted from the moment the exports start, so the sweeps before them no longer eat it. */
+const BACKUP_BUDGET_MS = Math.max(2000, +process.env.BACKUP_BUDGET_MS || 6500);
+const backupEvery = () => Math.min(90, Math.max(1, Math.round(+process.env.BACKUP_EVERY_DAYS || 7)));
+const backupOn = () => process.env.BACKUP_ENABLED !== '0';
 async function putBackup(name, buf) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);
   try {
@@ -1345,11 +1359,14 @@ async function backupOne(id, started = Date.now()) {
   }
   const receiptSeq = await rest('hostel_receipt_seq', `?hostel_id=eq.${id}&select=*`).catch(() => []);
   const docs = [];
-  for (let off = 0; ; off += 1000) {
+  // Keyset pages (id > last id) on the primary key: an OFFSET page makes Postgres walk and throw away every earlier row,
+  // so a 90,000-record hostel cost ~4 million row reads per export instead of 90,000.
+  for (let last = null; ;) {
     if (Date.now() - started > BACKUP_BUDGET_MS + 1500) throw new HttpError(504, 'out of time');
-    const page = await rest('docs', `?hostel_id=eq.${id}&select=*&order=id.asc&limit=1000&offset=${off}`);
+    const page = await rest('docs', `?hostel_id=eq.${id}${last != null ? `&id=gt.${encodeURIComponent(last)}` : ''}&select=*&order=id.asc&limit=1000`);
     docs.push(...page);
     if (page.length < 1000) break;
+    last = page[page.length - 1].id;
   }
   const name = `${id}/${new Date().toISOString().slice(0, 10)}.json.gz`;
   const gz = zlib.gzipSync(JSON.stringify({ v: 2, at: new Date().toISOString(), hostel, members, profiles, receiptSeq, docs }));
@@ -1364,13 +1381,34 @@ async function pruneBackups() {
   return old ? old.length : 0;
 }
 async function backupHostels(started = Date.now()) {
-  const due = await rest('rpc/backup_due', '', { method: 'POST', body: { days: 7 } });
+  if (!backupOn()) return { skipped: 'BACKUP_ENABLED=0' };
+  const due = await rest('rpc/backup_due', '', { method: 'POST', body: { days: backupEvery() } });
   let done = 0, left = 0;
   for (const id of due || []) {
-    if (Date.now() - started > BACKUP_BUDGET_MS) { left++; continue; }
-    try { await backupOne(id, started); done++; } catch (e) { left++; }
+    // the rest of the queue is simply counted: one look at the clock, no database work
+    if (Date.now() - started > BACKUP_BUDGET_MS) break;
+    try { await backupOne(id, started); done++; } catch (e) { /* counted below, retried tomorrow */ }
   }
-  return { backed_up: done, waiting: left, pruned: done ? await pruneBackups() : 0 };
+  left = (due || []).length - done;
+  return { backed_up: done, waiting: left, every_days: backupEvery(), pruned: done ? await pruneBackups() : 0 };
+}
+
+/* ---------------------------------------------------------------- retention (opt-in)
+ * High-volume, non-financial day logs (gate, cleaning tasks, notifications, meal skips, served counts, activity log,
+ * leave, rinfo, bulk-mail, laundry, tiffin) are what grows the database and its indexes, i.e. RAM. Nothing is deleted
+ * unless LOG_RETENTION_DAYS is set (minimum 90; 180 recommended). prune_ops_logs() in the database refuses every money
+ * kind (inv, pay, dep, sal, exp, claim, meter, mtr_period, stmt*, inc, cred, mv) and caps each run, so a big backlog drains
+ * over several nights instead of one long lock. Soft-deleted rows of those same log kinds go after 60 days. */
+async function pruneOpsLogs() {
+  const days = Math.round(+process.env.LOG_RETENTION_DAYS || 0);
+  if (!days) return { skipped: 'LOG_RETENTION_DAYS not set' };
+  const n = await rest('rpc/prune_ops_logs', '', { method: 'POST', body: { p_days: Math.max(90, days), p_limit: 50000 } });
+  return { days: Math.max(90, days), removed: typeof n === 'number' ? n : 0 };
+}
+// The super admin's per-hostel record counts, refreshed a slice per night instead of a full-table count on every console open.
+async function refreshHostelStats() {
+  const n = await rest('rpc/refresh_hostel_stats', '', { method: 'POST', body: { lim: 250 } });
+  return { refreshed: typeof n === 'number' ? n : 0 };
 }
 /* ---------------------------------------------------------------- Google Drive copy
  * The platform admin links their own Drive once (Usage -> Backups -> Connect Google Drive). Google asks them to
@@ -1492,7 +1530,27 @@ module.exports = async (req, res) => {
         console.warn('Payment reconciliation warning:', e.message);
       }
       try {
-        out.backup = await backupHostels(t0);
+        out.onboarding = await Onb.reconcile({ limit: 50 });
+      } catch (e) {
+        out.onboarding = { error: e.message };   // the onboarding database script may not be applied yet
+      }
+      try {
+        out.pv_retention = await rest('rpc/pv_retention_purge', '', { method: 'POST', body: { p_limit: 500 } });
+      } catch (e) {
+        out.pv_retention = { error: e.message };
+      }
+      try {
+        out.stats = await refreshHostelStats();
+      } catch (e) {
+        out.stats = { error: e.message };   // the database script for it may not be applied yet
+      }
+      try {
+        out.retention = await pruneOpsLogs();
+      } catch (e) {
+        out.retention = { error: e.message };
+      }
+      try {
+        out.backup = await backupHostels(Date.now());
       } catch (e) {
         out.backup = { error: e.message };
         await sendAlert('Hostel Backup Failed', e.message);

@@ -80,7 +80,59 @@
     return null;
   };
   var box = document.getElementById('box');
-  var DOCS = [], PV = { on: false, state: '' };
+  var DOCS = [], PV = { on: false, state: '' }, ONB = { on: false };
+  // The standard police verification form (central onboarding). Labels stay English + Hindi.
+  var F = hi ? {
+    sec: 'पुलिस वेरिफिकेशन फ़ॉर्म', hint: 'यह जानकारी पुलिस वेरिफिकेशन के लिए ज़रूरी है।', father: 'पिता का नाम', mother: 'माता का नाम', dob: 'जन्म तिथि',
+    alt: 'दूसरा मोबाइल नंबर', prev: 'पिछला पता', idType: 'पहचान पत्र', emName: 'आपातकालीन संपर्क का नाम', emRel: 'रिश्ता', emPhone: 'आपातकालीन संपर्क मोबाइल',
+    fee: 'फ़ॉर्म भेजने के बाद ऑनबोर्डिंग फ़ीस {a} ऑनलाइन जमा करनी होगी।', pay: '{a} ऑनबोर्डिंग फ़ीस जमा करें', payHint: 'भुगतान की पुष्टि होने के बाद आपको ईमेल मिलेगा।',
+    need: 'पुलिस वेरिफिकेशन फ़ॉर्म में सभी * वाली जानकारी भरें।',
+    priorQ: 'क्या आपका पुलिस वेरिफिकेशन पहले से हो चुका है?', yes: 'हाँ', no: 'नहीं', priorRef: 'पिछले पुलिस वेरिफिकेशन का रेफरेंस ID',
+    priorCert: 'पुलिस वेरिफिकेशन सर्टिफिकेट', priorHint: 'सिर्फ़ फ़ोटो (JPG, PNG, WebP) या PDF, अधिकतम 3 MB। फ़ोटो अपने आप छोटी हो जाती है।',
+    priorNoFee: 'पुलिस वेरिफिकेशन पहले से है: कोई ऑनबोर्डिंग फ़ीस नहीं। टीम आपका सर्टिफिकेट जाँचेगी।', needRef: 'सही रेफरेंस ID भरें (4-40 अक्षर/अंक, / - . _)', needCert: 'पुलिस वेरिफिकेशन सर्टिफिकेट अपलोड करें (फ़ोटो या PDF)',
+    badCert: 'सिर्फ़ फ़ोटो (JPG, PNG, WebP) या PDF ही चलेगा।', bigPdf: 'PDF 3 MB से बड़ा है। छोटा PDF या सर्टिफिकेट की फ़ोटो अपलोड करें।', readCert: 'यह फ़ाइल पढ़ी नहीं जा सकी। JPG/PNG फ़ोटो या PDF अपलोड करें।',
+  } : {
+    sec: 'Police verification form', hint: 'Needed for your police verification. Fields with * are compulsory.', father: "Father's name", mother: "Mother's name", dob: 'Date of birth',
+    alt: 'Alternate mobile', prev: 'Previous address', idType: 'ID proof type', emName: 'Emergency contact name', emRel: 'Relation', emPhone: 'Emergency contact mobile',
+    fee: 'After this form you pay the onboarding fee of {a} online.', pay: 'Pay onboarding fee {a}', payHint: 'You get an e-mail once the payment is verified.',
+    need: 'Fill in every field marked * in the police verification form.',
+    priorQ: 'Is your police verification already done?', yes: 'Yes', no: 'No', priorRef: 'Previous police verification reference ID',
+    priorCert: 'Police verification certificate', priorHint: 'Only a photo (JPG, PNG, WebP) or a PDF, max 3 MB. Photos are shrunk automatically.',
+    priorNoFee: 'Police verification already done: no onboarding fee. The verification team will check your certificate.', needRef: 'Enter a valid reference ID (4-40 letters or digits, / - . _)', needCert: 'Upload your police verification certificate (photo or PDF)',
+    badCert: 'Only a photo (JPG, PNG, WebP) or a PDF is accepted.', bigPdf: 'The PDF is larger than 3 MB. Upload a smaller PDF or a photo of the certificate.', readCert: 'This file could not be read. Upload a JPG/PNG photo or a PDF.',
+  };
+  var CERT_MAX = 3 * 1024 * 1024, PRIOR = null;
+  // the parent / guardian is asked once, with who they are; when it is the father his name is not asked again
+  var RELS = hi ? [['father', 'पिता'], ['mother', 'माता'], ['brother', 'भाई'], ['sister', 'बहन'], ['uncle', 'चाचा / मामा'], ['aunt', 'चाची / मामी'], ['grandfather', 'दादा / नाना'], ['grandmother', 'दादी / नानी'], ['spouse', 'पति / पत्नी'], ['guardian', 'स्थानीय अभिभावक'], ['other', 'अन्य']]
+    : [['father', 'Father'], ['mother', 'Mother'], ['brother', 'Brother'], ['sister', 'Sister'], ['uncle', 'Uncle'], ['aunt', 'Aunt'], ['grandfather', 'Grandfather'], ['grandmother', 'Grandmother'], ['spouse', 'Husband / wife'], ['guardian', 'Local guardian'], ['other', 'Other']];
+  var STATES = ['Andaman & Nicobar', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh', 'Dadra & Nagar Haveli and Daman & Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu & Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal'];
+  var G = hi ? { rel: 'अभिभावक कौन हैं', gender: 'लिंग', male: 'पुरुष', female: 'महिला', other: 'अन्य', ps: 'स्थायी पते का थाना (पुलिस स्टेशन)', district: 'ज़िला', state: 'राज्य', choose: 'चुनें…' }
+    : { rel: 'Parent / guardian is your', gender: 'Gender', male: 'Male', female: 'Female', other: 'Other', ps: 'Area police station (of the permanent address)', district: 'District', state: 'State', choose: 'Choose…' };
+  var selHtml = function (id, label, opts, req) { return '<div class="full"><label class="f" for="' + id + '">' + esc(label) + (req ? ' *' : '') + '</label><select id="' + id + '"><option value="">' + esc(G.choose) + '</option>' + opts.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('') + '</select></div>'; };
+  var refOk = function (v) { var r = String(v || '').trim().replace(/\s+/g, ' ').toUpperCase(); return /^[A-Z0-9][A-Z0-9 \/._-]{3,39}$/.test(r) && r.replace(/[^A-Z0-9]/g, '').length >= 4 ? r : null; };
+  // what the first bytes say the file is (a renamed .exe or an SVG is none of these)
+  function realType(blob) {
+    return blob.slice(0, 16).arrayBuffer().then(function (ab) {
+      var b = new Uint8Array(ab), s = String.fromCharCode.apply(null, b);
+      if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+      if (b[0] === 0x89 && s.slice(1, 4) === 'PNG') return 'image/png';
+      if (s.slice(0, 4) === 'RIFF' && s.slice(8, 12) === 'WEBP') return 'image/webp';
+      if (s.slice(0, 5) === '%PDF-') return 'application/pdf';
+      return null;
+    });
+  }
+  // the certificate, ready to upload: a PDF as it is (max 3 MB), a photo shrunk to ~1600 px
+  function prepCert(file) {
+    if (!file) return Promise.reject(new Error(F.needCert));
+    var isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+    if (isPdf) return realType(file).then(function (t) { if (t !== 'application/pdf') throw new Error(F.badCert); if (file.size > CERT_MAX) throw new Error(F.bigPdf); return { blob: file, mime: 'application/pdf' }; });
+    if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type || '') && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name || '')) return Promise.reject(new Error(F.badCert));
+    return compress(file, 1600, 0.7).then(function (blob) {
+      if (!blob) throw new Error(F.readCert);
+      return realType(blob).then(function (t) { if (!t || t === 'application/pdf' || blob.size > CERT_MAX) throw new Error(F.readCert); return { blob: blob, mime: t }; });
+    });
+  }
+  var rupees = function (n) { return '₹' + Number(n || 0).toLocaleString('en-IN'); };
 
   var api = function (body) {
     return fetch('/api/public/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ h: H, k: K }, body)) })
@@ -153,6 +205,7 @@
       fld('j_address', T.address + ' *', 'type="text" maxlength="240" required') +
       '<div class="full"><label class="f" for="j_lang">' + esc(T.lang) + '</label><select id="j_lang"><option value="en">English</option><option value="hi"' + (hi ? ' selected' : '') + '>हिन्दी</option></select></div>' +
       sec(T.guardianSec) +
+      selHtml('j_grel', G.rel, RELS, true).replace('<option value="father">', '<option value="father" selected>') +
       fld('j_guardian', T.guardian + ' *', 'type="text" maxlength="80" required') +
       fld('j_gphone', T.guardianPhone + ' *', 'type="tel" inputmode="numeric" maxlength="10" placeholder="10-digit mobile" pattern="[0-9]{10}" required') +
       ((info.docs || []).length
@@ -171,7 +224,20 @@
         '<input type="checkbox" id="j_pvdone"> <span>' + esc(T.pvDone) + '</span></label>' +
         '<div id="j_pvref" hidden style="margin-top:6px"><label class="f" for="j_pvrefno">' + esc(T.pvRef) + '</label>' +
         '<input id="j_pvrefno" type="text" maxlength="60" autocomplete="one-off"></div></div>' : '') +
+      (ONB.on && ONB.pv ? sec(F.priorQ) +
+        '<div class="full"><div class="row nw" style="gap:28px;min-height:44px;align-items:center"><label class="row nw" style="gap:8px;white-space:nowrap;font-weight:600;font-size:15px"><input type="radio" name="j_prior" value="no" checked style="width:20px;height:20px;min-height:0;flex:none;margin:0;padding:0;accent-color:#4338ca"> ' + esc(F.no) + '</label><label class="row nw" style="gap:8px;white-space:nowrap;font-weight:600;font-size:15px"><input type="radio" name="j_prior" value="yes" style="width:20px;height:20px;min-height:0;flex:none;margin:0;padding:0;accent-color:#4338ca"> ' + esc(F.yes) + '</label></div></div>' +
+        '<div class="full" id="j_priorbox" hidden><div class="fgrid">' + fld('j_priorref', F.priorRef + ' *', 'type="text" maxlength="40"') +
+        '<div class="full"><label class="f" for="j_priorcert">' + esc(F.priorCert) + ' *</label><input id="j_priorcert" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"><div class="hint" style="margin-top:4px">' + esc(F.priorHint) + '</div></div>' +
+        '<div class="full"><div class="note">' + esc(F.priorNoFee) + '</div></div></div></div>' : '') +
+      (ONB.on && ONB.pv ? sec(F.sec) + '<div class="full"><div class="hint">' + esc(F.hint) + '</div></div>' +
+        '<div class="full" id="j_fatherw" hidden>' + fld('j_father', F.father + ' *', 'type="text" maxlength="80"') + '</div>' +
+        selHtml('j_gender', G.gender, [['male', G.male], ['female', G.female], ['other', G.other]], true) +
+        fld('j_dob', F.dob + ' *', 'type="date" required') +
+        fld('j_ps', G.ps + ' *', 'type="text" maxlength="80" required') +
+        fld('j_district', G.district + ' *', 'type="text" maxlength="60" required') +
+        selHtml('j_state', G.state, STATES.map(function (x) { return [x, x]; }), true) : '') +
       sec('') + fld('j_note', T.note, 'type="text" maxlength="240"') +
+      (ONB.on && ONB.fee ? '<div class="note" id="j_feenote" style="margin-top:12px">' + esc(F.fee.replace('{a}', rupees(ONB.amount))) + '</div>' : '') +
       '</div><div class="note" style="margin-top:12px">' + esc(T.noRoom) + '</div>' +
       '<div class="ferr" id="j_err" role="alert"></div>' +
       '<button class="btn primary block" type="submit" id="j_go" style="margin-top:14px">' + esc(T.submit) + '</button></form>');
@@ -203,6 +269,7 @@
     }
     // let the applicant look at what they picked before it is sent (cross-check the Aadhaar / photo)
     [].forEach.call(jf.querySelectorAll('input[type=file]'), function (inp) {
+      if (inp.id === 'j_priorcert') return;
       var note = document.getElementById(inp.id.replace('j_doc', 'j_docv')), last = null;
       inp.addEventListener('change', function () {
         if (last) { URL.revokeObjectURL(last); last = null; }
@@ -227,6 +294,15 @@
     jf.addEventListener('input', function (e) { sanitizeJoin(e.target); });
     jf.addEventListener('paste', function (e) { setTimeout(function () { sanitizeJoin(e.target); }, 0); });
 
+    var grel = document.getElementById('j_grel'), fw = document.getElementById('j_fatherw');
+    if (grel && fw) grel.addEventListener('change', function () { fw.hidden = grel.value === 'father'; });
+    [].forEach.call(jf.querySelectorAll('input[name=j_prior]'), function (r) {
+      r.addEventListener('change', function () {
+        var yes = !!jf.querySelector('input[name=j_prior][value=yes]:checked');
+        document.getElementById('j_priorbox').hidden = !yes;
+        var fn = document.getElementById('j_feenote'); if (fn) fn.hidden = yes;
+      });
+    });
     var done = document.getElementById('j_pvdone');
     if (done) done.onchange = function () { document.getElementById('j_pvref').hidden = !done.checked; };
     var copy = document.getElementById('j_pvcopy');
@@ -257,7 +333,7 @@
         return;
       }
       if (val('j_gphone') && !gphone) { err.textContent = T.needG; return; }
-      var missingDocs = [].filter.call(document.querySelectorAll('#jf input[type=file]'), function (el) { return !(el.files && el.files[0]); }).map(function (el) { return el.dataset.label || 'Document'; });
+      var missingDocs = [].filter.call(document.querySelectorAll('#jf input[type=file]:not(#j_priorcert)'), function (el) { return !(el.files && el.files[0]); }).map(function (el) { return el.dataset.label || 'Document'; });
       if (missingDocs.length) {
         err.textContent = (hi ? 'ये दस्तावेज़ अपलोड करना ज़रूरी है: ' : 'Please upload every document: ') + missingDocs.join(', ');
         return;
@@ -272,17 +348,33 @@
         err.textContent = hi ? 'कृपया सही ईमेल पता भरें।' : 'Please enter a valid email address.';
         return;
       }
+      var pvForm = null;
+      if (ONB.on && ONB.pv) {
+        var rel = val('j_grel') || 'father';
+        pvForm = { father_name: rel === 'father' ? val('j_guardian') : val('j_father'), gender: val('j_gender'), dob: val('j_dob'), police_station: val('j_ps'), district: val('j_district'), state: val('j_state'),
+          id_type: 'aadhaar', id_ref: val('j_idno').replace(/\D/g, ''), guardian_name: val('j_guardian'), guardian_relation: rel, emergency_name: val('j_guardian'), emergency_relation: rel, emergency_phone: gphone || '' };
+        if (!pvForm.father_name || !pvForm.gender || !pvForm.dob || !pvForm.police_station || !pvForm.district || !pvForm.state) { err.textContent = F.need; return; }
+      }
+      PRIOR = null;
+      if (ONB.on && ONB.pv && jf.querySelector('input[name=j_prior][value=yes]:checked')) {
+        var ref = refOk(val('j_priorref'));
+        if (!ref) { err.textContent = F.needRef; return; }
+        var cf = document.getElementById('j_priorcert');
+        if (!(cf.files && cf.files[0])) { err.textContent = F.needCert; return; }
+        PRIOR = { ref: ref, file: cf.files[0] };
+      }
       var entry = {
+        pvForm: pvForm,
         name: name, phone: phone,
         email: email, college: val('j_college'), idNo: val('j_idno'), address: val('j_address'),
-        lang: val('j_lang') || 'en', guardian: val('j_guardian'),
+        lang: val('j_lang') || 'en', guardian: val('j_guardian'), guardianRelation: val('j_grel') || '',
         guardianPhone: gphone,
         note: val('j_note'),
         pvDone: !!(done && done.checked), pvRefNo: val('j_pvrefno'), pvState: PV.state,
       };
       err.textContent = ''; go.disabled = true; go.textContent = T.sending;
       var send = CLOUD ? cloudSend(entry, go) : demoSend(entry);
-      send.then(function () { finish(entry); })
+      send.then(function (out) { finish(entry, out); })
         .catch(function (e) { err.textContent = e.message || T.fail; go.disabled = false; go.textContent = T.submit; });
     };
   }
@@ -291,7 +383,7 @@
   // never blocks the registration — the owner can always ask for it again.
   function cloudSend(entry, go) {
     var picks = [];
-    [].forEach.call(document.querySelectorAll('#jf input[type=file]'), function (el) {
+    [].forEach.call(document.querySelectorAll('#jf input[type=file]:not(#j_priorcert)'), function (el) {
       if (el.files && el.files[0]) picks.push({ label: el.dataset.label || 'Document', file: el.files[0] });
     });
     if (picks.length) go.textContent = T.uploading;
@@ -318,11 +410,19 @@
       // documents are compulsory, so one that did not upload stops the submission (no half-registered applicant)
       if (FAILED.length) throw new Error((hi ? 'ये दस्तावेज़ अपलोड नहीं हो सके, दोबारा कोशिश करें: ' : 'These documents could not be uploaded - please try again: ') + FAILED.join(', '));
       entry.docs = docs;
-      go.textContent = T.sending;
-      return api({ action: 'submit', app: APP, entry: entry });
+      if (!PRIOR) { go.textContent = T.sending; return api({ action: 'submit', app: APP, entry: entry }); }
+      // the certificate goes up last; the server checks its real type again before saving anything
+      return prepCert(PRIOR.file).then(function (c) {
+        return api({ action: 'doc', kind: 'prior_certificate', app: APP, mime: c.mime, size: c.blob.size }).then(function (s) {
+          return fetch(s.url, { method: 'PUT', headers: { 'Content-Type': c.mime, 'x-upsert': 'false', apikey: CFG.SUPABASE_ANON_KEY }, body: c.blob })
+            .then(function (r) { if (!r.ok) throw new Error(F.needCert); entry.priorPv = { yes: true, refNo: PRIOR.ref, path: s.path, mime: c.mime }; go.textContent = T.sending; return api({ action: 'submit', app: APP, entry: entry }); });
+        });
+      });
     });
   }
   function demoSend(entry) {
+    // demo: no server, but the certificate rules are the same (type, real bytes, size)
+    if (PRIOR) return prepCert(PRIOR.file).then(function () { entry.pvRefNo = PRIOR.ref; entry.pvDone = true; PRIOR = null; return demoSend(entry); });
     try {
       var k = 'hostelos.demo.signups', list = JSON.parse(localStorage.getItem(k) || '[]');
       list.push(Object.assign({ h: H, at: new Date().toISOString() }, entry));
@@ -331,12 +431,16 @@
     } catch (e) { return Promise.reject(e); }
   }
   var FAILED = [], UPLOADED = {};
-  function finish(entry) {
+  function finish(entry, out) {
+    var o = out && out.onboarding;
     var warn = FAILED.length ? '<p class="hint" style="color:#b45309;margin-top:8px">' + esc((hi ? 'ये दस्तावेज़ अपलोड नहीं हो सके, कृपया हॉस्टल को दोबारा दें: ' : 'These documents could not be uploaded - please give them to the hostel again: ') + FAILED.join(', ')) + '</p>' : '';
     shell('<div class="card" style="text-align:center"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
       '<h2 style="margin:6px 0">' + esc(T.done) + '</h2>' + warn +
       '<p><b style="font-size:20px">' + esc(entry.name) + '</b><br><span class="muted">' + esc(entry.phone) + '</span></p>' +
-      '<p class="hint" style="margin-top:10px">' + esc(T.doneSub) + '</p></div>');
+      '<p class="hint" style="margin-top:10px">' + esc(T.doneSub) + '</p>' +
+      (o && o.prior ? '<div class="note" style="margin-top:16px">' + esc(F.priorNoFee) + '</div>' : '') +
+      (o && o.fee && o.payment_status !== 'paid' ? '<a class="btn primary block" style="margin-top:16px" href="/pay.html?onb=' + encodeURIComponent(o.id) + '&t=' + encodeURIComponent(o.token) + '">' + esc(F.pay.replace('{a}', rupees(o.amount))) + '</a><p class="hint" style="margin-top:8px">' + esc(F.payHint) + '</p>' : '') +
+      '</div>');
   }
 
   if (!/^[0-9a-f-]{36}$/i.test(H) && !/^[\w-]{2,40}$/.test(H)) return fail(T.bad);
@@ -350,6 +454,7 @@
     var dset = (dh && dh.settings) || {};
     if (dh) NAME = dh.name;
     PV = { on: false, state: '' };
+    try { var dwf = JSON.parse(localStorage.getItem('hostelos.demo.wf.v3') || 'null'), ds = dwf && (dwf.settings || []).filter(function (x) { return !x.hostel_id; })[0]; if (ds && ds.enabled) ONB = { on: true, fee: !!ds.fee_enabled, amount: ds.amount, pv: ds.pv_required !== false }; } catch (e) { /* demo only */ }
     var dreq = (dset.docs || {}).required || ['Aadhaar card', 'Passport photo'], dph = (dset.docs || {}).photos || {}, dl = [];
     dreq.forEach(function (d) { var c = dph[d] || {}, aad = /aadhaar|aadhar/i.test(d), n = +c.count || (aad ? 2 : 1); if (n < 2) { dl.push(d); return; } for (var i = 0; i < Math.min(n, 4); i++) dl.push(d + ' (' + ((c.names || [])[i] || (aad ? ['Front', 'Back'][i] : '') || 'Photo ' + (i + 1)) + ')'); });
     return form({ docs: dl, upload: false });
@@ -357,6 +462,7 @@
   api({ action: 'info' }).then(function (d) {
     if (d.name) NAME = d.name;
     PV = { on: false, state: '' };
+    ONB = d.onboarding || { on: false };
     form(d);
   }).catch(function (e) { fail(e.noServer ? T.noServer : (e.status === 403 ? T.bad : (e.message || T.fail))); });
 })();

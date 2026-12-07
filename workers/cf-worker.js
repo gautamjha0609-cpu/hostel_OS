@@ -9,7 +9,7 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(self), geolocation=(self)',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cloudflareinsights.com https://api.bigdatacloud.net https://nominatim.openstreetmap.org https://api.cashfree.com https://sandbox.cashfree.com https://graph.facebook.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cloudflareinsights.com https://api.bigdatacloud.net https://nominatim.openstreetmap.org https://api.cashfree.com https://sandbox.cashfree.com https://graph.facebook.com; frame-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
   'X-Frame-Options': 'DENY',
   'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
 };
@@ -48,6 +48,20 @@ function syncEnv(env) {
       }
     }
   }
+}
+
+// Only GET /api/public/site (or ?sub=site) is edge-cached, keyed on the one parameter that picks the hostel (s or h);
+// anything else in the query string cannot make a different answer, so it must not split the cache either.
+function publicSiteCacheKey(request, url) {
+  if (request.method !== 'GET') return null;
+  const path = url.pathname.replace(/\/+$/, '');
+  const isSite = path === '/api/public/site' || (path === '/api/public' && url.searchParams.get('sub') === 'site');
+  if (!isSite) return null;
+  const s = url.searchParams.get('s'), h = url.searchParams.get('h');
+  if (!s && !h) return null;
+  const k = new URL('/api/public/site', url.origin);
+  if (s) k.searchParams.set('s', String(s).toLowerCase()); else k.searchParams.set('h', String(h).toLowerCase());
+  return new Request(k.toString(), { method: 'GET' });
 }
 
 const worker = {
@@ -128,6 +142,17 @@ const worker = {
       return new Response('Assets binding unavailable in local stub', { status: 404, headers: notFoundHeaders });
     }
 
+    // Edge cache for the public hostel page data (/h/<slug> -> GET /api/public/site). Its answer already says
+    // "public, s-maxage=300", but a response a Worker builds is never cached by Cloudflare on its own, so every visit to
+    // every hostel page cost two Supabase queries. The Cache API keeps it at this data centre for 5 minutes.
+    const edgeKey = publicSiteCacheKey(request, url);
+    if (edgeKey && typeof caches !== 'undefined' && caches.default) {
+      try {
+        const hit = await caches.default.match(edgeKey);
+        if (hit) return hit;
+      } catch (_) { /* cache unavailable (workers.dev / local): fall through */ }
+    }
+
     // Abuse guard: per-IP limit (Cloudflare Rate Limiting binding, when configured) and a body size cap.
     const MAX_BODY = 3 * 1024 * 1024;
     if (env.API_LIMITER && typeof env.API_LIMITER.limit === 'function') {
@@ -185,6 +210,17 @@ const worker = {
       bodyBuffer = Buffer.alloc(0);
     }
 
+    const out = worker.runHandler(handler, request, url, bodyBuffer);
+    if (!edgeKey) return out;
+    const res = await out;
+    if (res.status === 200 && /\bpublic\b/.test(res.headers.get('Cache-Control') || '') && typeof caches !== 'undefined' && caches.default) {
+      const put = caches.default.put(edgeKey, res.clone()).catch(() => {});
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put);
+    }
+    return res;
+  },
+
+  runHandler(handler, request, url, bodyBuffer) {
     return new Promise((resolve) => {
       let statusCode = 200;
       const headers = new Headers();

@@ -12,6 +12,8 @@
 const crypto = require('crypto');
 const { URL_, HttpError, sb, rest, uuid, limit, clientIp, readJson, readBodyWithRaw, SITE_RESERVED, cleanPhone, isValidEmail, docSlots } = require('./_lib.js');
 
+const Onb = require('./_onboarding.js');
+const { cleanForm, normRef, checkStoredFile } = require('./_verification.js');
 const istNow = () => new Date(Date.now() + 5.5 * 3600e3);
 const str = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
 const NAME_OK = /^[\p{L}\p{M}\s.\-'()]{2,80}$/u;   // letters, spaces and . - ' ( ) only: no digits, markup or symbols
@@ -141,6 +143,43 @@ const JOIN_DOC_MAX = 1.5 * 1024 * 1024;              // 1.5 MB limit to protect 
 const APP_ID = /^[a-f0-9]{16,32}$/;
 const signupDir = (hostelId, app) => `${hostelId}/signup/${app}/`;
 
+// What a QR applicant needs to know about central onboarding for this PG (no secrets).
+async function onboardingInfo(hostelId) {
+  try {
+    const s = await Onb.settingsFor(hostelId);
+    if (!s || !s.enabled) return { on: false };
+    return { on: true, fee: !!s.fee_enabled, amount: s.fee_enabled ? Number(s.amount) : 0, currency: 'INR', frequency: s.frequency, pv: s.pv_required !== false };
+  } catch (e) { return { on: false }; }   // the onboarding database script is not applied yet
+}
+// The QR application becomes an onboarding + PV request at once; the ID photos already sent are
+// registered as PV papers (not copied). Returns what the page needs to take the payment.
+const PV_CODE = label => (/aadha?ar/i.test(label) ? (/back/i.test(label) ? 'aadhaar_back' : 'aadhaar_front') : /photo/i.test(label) ? 'photo' : 'other_id');
+const PRIOR_MIME = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+const PRIOR_MAX = 3 * 1024 * 1024;
+async function startQrOnboarding(hostelId, signupId, who, pvForm, docs, info, prior) {
+  const o = await Onb.rpc('onboarding_ensure', { p_hostel: hostelId, p_res: null, p_signup: signupId, p_source: 'qr', p_name: who.name, p_phone: who.phone, p_email: who.email || null });
+  const [v] = await rest('resident_police_verifications', `?onboarding_id=eq.${o.id}&select=id`);
+  if (v && pvForm) await Onb.rpc('pv_submit_form', { p_ver: v.id, p_form: pvForm, p_actor: null, p_role: 'resident', p_name: who.name, p_final: true });
+  if (v) {
+    const seen = new Set();
+    for (const d of docs) {
+      const code = PV_CODE(d.type);
+      if (seen.has(code) && code !== 'other_id') continue;
+      seen.add(code);
+      await Onb.rpc('pv_doc_register', { p_ver: v.id, p_hostel: hostelId, p_type: code, p_path: d.path, p_actor: null, p_role: 'resident', p_name: who.name }).catch(err => console.warn('[join] paper not registered:', err.message));
+    }
+  }
+  if (prior && v) {
+    // the certificate is registered as its own paper, then the fee is waived for the prior verification (never "paid")
+    await Onb.rpc('pv_doc_register', { p_ver: v.id, p_hostel: hostelId, p_type: 'prior_certificate', p_path: prior.path, p_actor: null, p_role: 'resident', p_name: who.name });
+    const m = await Onb.rpc('onboarding_mark_prior_pv', { p_onb: o.id, p_ref: prior.ref, p_actor: null, p_role: 'resident', p_name: who.name });
+    const token = await Onb.issueToken(o.id);
+    return { id: o.id, token, fee: false, amount: 0, payment_status: 'waived_prior_pv', prior: true, duplicate: !!m.duplicate };
+  }
+  const token = await Onb.issueToken(o.id);
+  return { id: o.id, token, fee: info.fee, amount: info.amount, payment_status: o.payment_status };
+}
+
 async function joinHostel(b) {
   const id = uuid(b.h, 'hostel');
   const key = String(b.k || '');
@@ -169,7 +208,21 @@ async function join(req, res) {
       upload: true,
       police: st.on !== false,
       state: st.state || '',
+      // central onboarding: the fee to pay after the form, and whether the PV form is part of it
+      onboarding: await onboardingInfo(h.id),
     });
+  }
+
+  // The certificate of an earlier police verification: an image or a PDF, at most 3 MB.
+  // Its real file type is checked again from the stored bytes when the form is sent.
+  if (b.action === 'doc' && b.kind === 'prior_certificate') {
+    const size = Number(b.size) || 0, ext = PRIOR_MIME[String(b.mime || '')];
+    if (!ext) throw new HttpError(400, 'The certificate must be a photo (JPG, PNG, WebP) or a PDF');
+    if (size <= 0 || size > PRIOR_MAX) throw new HttpError(400, 'The certificate is too large (max 3 MB). Upload a smaller PDF or a photo.');
+    const path = `${signupDir(h.id, appId(b.app))}prior-certificate-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const out = await sb(`/storage/v1/object/upload/sign/docs/${path}`, { method: 'POST', body: {} });
+    if (!out || !out.url) throw new HttpError(502, 'Could not start the upload');
+    return res.status(200).json({ url: `${URL_}/storage/v1${out.url}`, path });
   }
 
   if (b.action === 'doc') {
@@ -211,19 +264,37 @@ async function join(req, res) {
       .slice(0, 8).map(d => ({ type: str(d.type, 60) || 'Document', path: d.path, ts: at }));
     const needDocs = docSlots(h.settings && h.settings.docs);
     if (docs.length < needDocs.length) throw new HttpError(400, 'Please upload every document: ' + needDocs.join(', '));
+    const onb = await onboardingInfo(h.id);
+    // with central onboarding the standard PV form is part of registration, checked here like the rest
+    // "Police verification already done": no fee; the previous reference ID and the certificate are compulsory
+    let prior = null;
+    if (onb.on && onb.pv && e.priorPv && e.priorPv.yes) {
+      const ref = normRef(e.priorPv.refNo);
+      if (!ref) throw new HttpError(400, 'Enter your police verification reference ID (4-40 letters, digits, / - . _)');
+      const cp = String(e.priorPv.path || ''), mime = String(e.priorPv.mime || '');
+      if (!cp.startsWith(signupDir(h.id, appId(b.app)) + 'prior-certificate-') || !/^[\w./-]{1,200}$/.test(cp) || cp.includes('..') || !PRIOR_MIME[mime]) throw new HttpError(400, 'Upload your police verification certificate (photo or PDF)');
+      await checkStoredFile(cp, mime);
+      prior = { ref, path: cp };
+    }
+    const pvForm = onb.on && onb.pv ? cleanForm({ id_type: 'aadhaar', id_ref: str(e.idNo, 40), guardian_name: str(e.guardian, 80), guardian_relation: str(e.guardianRelation, 20) || undefined, emergency_phone: cleanPhone(e.guardianPhone) || '', ...(e.pvForm || {}), name, mobile: phone, email: e.email, permanent_address: e.address }, true) : null;
     const data = {
       status: 'pending', name, phone,
-      guardian: str(e.guardian, 80), guardianPhone: guardianPhone || '',
+      guardian: str(e.guardian, 80), guardianPhone: guardianPhone || '', guardianRelation: str(e.guardianRelation, 20),
       email: str(e.email, 120), college: str(e.college, 120), idNo: str(e.idNo, 40),
       address: str(e.address, 240), lang: e.lang === 'hi' ? 'hi' : 'en',
       note: str(e.note, 240), docs,
       // whatever the resident managed to do themselves on the police portal
-      pv: { refNo: str(e.pvRefNo, 60), state: str(e.pvState, 8), self: !!e.pvDone },
+      pv: { refNo: prior ? prior.ref : str(e.pvRefNo, 60), state: str(e.pvState, 8), self: !!e.pvDone || !!prior, ...(prior ? { prior: true } : {}) },
       date, ts: at, self: true,
     };
     await insertWithNotice(h.id, { id, kind: 'signup', data, day: date },
       { title: 'New resident application', body: `${name} · ${phone}`, link: 'residents', date, ts: at });
-    return res.status(200).json({ ok: true, id });
+    let onboarding = null;
+    if (onb.on) {
+      try { onboarding = await startQrOnboarding(h.id, id, { name, phone, email: data.email }, pvForm, docs, onb, prior); }
+      catch (err) { console.error('[join] onboarding could not start:', err.message); }   // the application is saved; the owner's admission starts it again
+    }
+    return res.status(200).json({ ok: true, id, onboarding });
   }
   throw new HttpError(400, 'Unknown action');
 }
@@ -901,6 +972,18 @@ async function webhook(req, res) {
     throw new HttpError(401, 'Invalid webhook signature');
   }
 
+  // Onboarding-fee orders ("onb_...") have their own ledger and never touch rent invoices.
+  if (provider === 'cashfree' && Onb.isOnbOrder(orderId)) {
+    try {
+      const out = await Onb.onWebhook(rawBody);
+      await logWebhook(true);
+      return res.status(200).json(out);
+    } catch (err) {
+      await logWebhook(false, err.message);
+      throw err;
+    }
+  }
+
   // Handle Refund Webhooks
   if (rawBody.type === 'REFUND_STATUS_WEBHOOK' || rawBody.event === 'REFUND_STATUS_WEBHOOK') {
     const rfData = (rawBody.data && rawBody.data.refund) || rawBody.data || {};
@@ -1098,6 +1181,39 @@ async function webhook(req, res) {
   }
 }
 
+/* ------------------------------------------------------------------ onboarding fee (pay link)
+ * pay.html?onb=<id>&t=<token>: a QR applicant (no login) or a resident the owner sent the link to.
+ *   status  what is due and where the registration stands (first name only, no ID data)
+ *   pay     opens the gateway order (amount from the database, never from here)
+ *   verify  asks the gateway what happened to an order of THIS onboarding */
+async function onboarding(req, res) {
+  if (req.method !== 'POST') throw new HttpError(405, 'POST only');
+  limit('onb:' + clientIp(req), 40, 10 * 60e3);
+  const b = await readJson(req);
+  const o = await Onb.checkToken(b.id, b.t);
+  const base = `${String(req.headers['x-forwarded-proto'] || 'https').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host || 'app.hostelos.in'}`;
+  if (b.action === 'status') {
+    const [[h], pays, s] = await Promise.all([
+      rest('hostels', `?id=eq.${o.hostel_id}&select=name`),
+      rest('resident_onboarding_payments', `?onboarding_id=eq.${o.id}&order=created_at.desc&limit=5&select=id,status,amount,gateway_payment_id,paid_at,payment_type`),
+      Onb.settingsFor(o.hostel_id),
+    ]);
+    return res.status(200).json({
+      pg: (h && h.name) || '', name: String(o.resident_name || '').split(' ')[0], amount: Number(o.fee_amount || (s && s.amount) || 0), currency: 'INR',
+      payment_status: o.payment_status, admission_status: o.admission_status, registration_status: o.registration_status,
+      pv_form_status: o.pv_form_status, documents_status: o.documents_status,
+      last: pays.map(p => ({ order_id: p.id, status: p.status, amount: Number(p.amount), txn: p.status === 'paid' ? p.gateway_payment_id : null, paid_at: p.paid_at, type: p.payment_type })),
+    });
+  }
+  if (b.action === 'pay') return res.status(200).json({ ok: true, ...(await Onb.openOrder({ onboardingId: o.id, type: b.type === 'renewal' ? 'renewal' : 'onboarding', baseUrl: base, token: b.t })) });
+  if (b.action === 'verify') {
+    const p = await Onb.getOrder(b.order_id);
+    if (!p || p.onboarding_id !== o.id) throw new HttpError(404, 'Payment not found');
+    return res.status(200).json({ ok: true, ...(await Onb.confirmOrder(p.id, 'verify')) });
+  }
+  throw new HttpError(400, 'Unknown action');
+}
+
 async function inquiry(req, res) {
   if (req.method !== 'POST') throw new HttpError(405, 'POST only');
   limit('inquiry:' + clientIp(req), 15, 10 * 60e3);
@@ -1153,12 +1269,14 @@ async function inquiry(req, res) {
     createdAt: at
   };
 
-  await insertWithNotice(h.id, { id, kind: 'inquiry', data, day: date }, {
-    title: 'New PG Inquiry',
-    body: `${name} (${phone}) — Interested in ${roomType}`,
-    link: 'inquiries',
-    date,
-    ts: at
+  // Inquiries are the platform's sales pipeline (super admin only), no longer a row in the owner's data.
+  await rest('inquiry_leads', '', {
+    method: 'POST', headers: { Prefer: 'return=minimal' },
+    body: [{
+      id, hostel_id: h.id, org_id: h.org_id, name, phone, email: data.email, source: str(b.source, 40) || 'public_page', room_type: roomType,
+      budget: data.budget, occupants: data.occupants, move_in_date: /^\d{4}-\d{2}-\d{2}$/.test(data.moveInDate || '') ? data.moveInDate : null,
+      message: data.message || null, status: 'new', created_at: at,
+    }],
   });
 
   return res.status(200).json({ ok: true, id });
@@ -1219,7 +1337,7 @@ async function submit_claim(req, res) {
   return res.status(200).json({ ok: true, id, message: 'Payment claim submitted. The owner will verify and approve your receipt.' });
 }
 
-const routes = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim };
+const routes = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim, onboarding };
 module.exports = async (req, res) => {
   const sub = (req.query && req.query.sub) || new URL(req.url, 'http://x').searchParams.get('sub') || '';
   res.setHeader('Cache-Control', 'no-store');
@@ -1236,5 +1354,5 @@ module.exports = async (req, res) => {
 
 // Expose internals only for the test runner — never in production.
 if (process.env.NODE_ENV !== 'production') {
-  module.exports._internals = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim };
+  module.exports._internals = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim, onboarding };
 }

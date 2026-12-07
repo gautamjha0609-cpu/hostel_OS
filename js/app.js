@@ -10,6 +10,8 @@ function contexts() {
   const list = [];
   if (!Store.me) return list;
   if (Store.me.is_super) list.push({ key: 'super', role: 'super', hostelId: null, label: t('Super admin') });
+  // an outsourced verification agent (E-Mitra) has no hostel membership: one workspace across its assigned PGs
+  if (Store.agent) list.push({ key: 'agent', role: 'agent', hostelId: null, label: t('Verification agent') });
   for (const m of Store.members) {
     const hs = Store.hostels.filter(h => h.org_id === m.org_id && (!m.hostel_id || m.hostel_id === h.id) && h.status !== 'inactive');
     for (const h of hs) list.push({ key: `${m.id}:${h.id}`, role: m.role, hostelId: h.id, orgId: m.org_id, perms: m.perms || [], deny: m.deny || [], refId: m.ref_id, block: m.block || '', label: `${h.name} · ${t(ROLES[m.role] ? ROLES[m.role].l : m.role)}` });
@@ -29,6 +31,7 @@ async function chooseContext(key) {
   catch (e) { toast(e.message, 'bad'); }
   if (c.hostelId) { try { const n = runAutomation(); if (n) toast(t('Automation: {n} tasks done', { n })); } catch (e) { console.error(e); } }
   buildShell();
+  if (typeof wfOnbPrefetch === 'function') wfOnbPrefetch();   // owner screens: is central onboarding on for this PG?
   // Opening a link to a page (/settings/site, or after logging in from it) shows that page; no page in the link,
   // or choosing another profile, starts at the home page.
   const wanted = location.pathname.replace(/^\/+|\/+$/g, '').replace(/^index\.html$/, '');
@@ -39,6 +42,7 @@ function homeFor() {
   if (c.role === 'super' && !c.hostelId) return 'admin';
   if (c.role === 'resident') return 'r-home';
   if (c.role === 'emitra') return 'emitra';
+  if (c.role === 'agent') return 'agent';
   if (isAdmin() || can('home')) return 'home';
   return myMods()[0] || 'me';
 }
@@ -46,15 +50,21 @@ function homeFor() {
 /* ===================================================================== shell */
 function navGroups() {
   const c = ctx();
-  if (c.role === 'super' && !c.hostelId) return [['', [['admin', 'Clients & hostels', 'building'], ['admin-pv', 'Police verification', 'shield'], ['admin-users', 'All users', 'users'], ['admin-usage', 'Usage & health', 'chart']]]];
-  if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry')).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];
+  if (c.role === 'super' && !c.hostelId) return [['', [['admin', 'Clients & hostels', 'building'], ['admin-users', 'All users', 'users'], ['admin-usage', 'Usage & health', 'chart']]],
+    ['Verification', [['admin-pv', 'Verification overview', 'shield'], ['admin-pvw', 'PV workspace', 'file'], ['admin-agents', 'Verification agents', 'badge'], ['admin-onb', 'Onboarding & fees', 'rupee']]],
+    ['Sales', [['admin-inq', 'Inquiries & leads', 'chat']]]];
+  if (c.role === 'agent') return [['', [['agent', 'My verifications', 'shield'], ['me', 'Profile', 'user']]]];
+  if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-docs', 'Documents', 'file'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry')).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];
   if (c.role === 'emitra') return [['', [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']]]];
   const dishesOn = () => can('kitchen') && (S().mess || {}).trackStock !== false;
   // the kitchen has four pages of its own, one menu entry each
   const sec = (title, keys) => [title, keys.filter(k => can(k)).flatMap(k => k === 'mess' ? MESS_PAGES.filter(p => p[0] !== 'mess-dishes' || dishesOn()) : [[k, MOD[k] ? MOD[k].l : k, MOD[k] ? MOD[k].icon : 'circle']])];
+  const pvRow = isAdmin() && ctx().role !== 'super' ? [['pv-dash', 'Verification & onboarding', 'shield']] : [];
   return [
     sec('', ['home', 'inbox']),
-    sec('Stay & money', ['inquiries', 'rooms', 'residents', 'payments', 'electricity', 'expenses']),
+    ...(pvRow.length ? [['Residents', pvRow]] : []),
+    // inquiries moved to the platform admin (Sales); owners follow onboarding + police verification here
+    sec('Stay & money', ['rooms', 'residents', 'payments', 'electricity', 'expenses']),
     sec('Daily operations', ['mess', 'kitchen', 'housekeeping', 'laundry', 'attendance', 'gate', 'complaints']),
     sec('Team & admin', ['staff', 'notices', 'reports', 'automation', 'emitra', 'settings']),
   ].filter(g => g[1].length);
@@ -63,7 +73,8 @@ function bottomNav() {
   const c = ctx();
   if (c.role === 'resident') return navGroups()[0][1].filter(x => ['r-home', 'r-meals', 'r-clean', 'r-laundry', 'me'].includes(x[0])).slice(0, 5);
   if (c.role === 'emitra') return [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']];
-  if (c.role === 'super' && !c.hostelId) return [['admin', 'Clients', 'building'], ['admin-users', 'Users', 'users'], ['admin-usage', 'Usage', 'chart'], ['me', 'Profile', 'user']];
+  if (c.role === 'agent') return [['agent', 'Verifications', 'shield'], ['me', 'Profile', 'user']];
+  if (c.role === 'super' && !c.hostelId) return [['admin', 'Clients', 'building'], ['admin-pvw', 'PV', 'shield'], ['admin-inq', 'Leads', 'chat'], ['me', 'Profile', 'user']];
   const flat = navGroups().flatMap(g => g[1]);
   const pref = isAdmin() ? ['home', 'residents', 'payments', 'inbox'] : flat.some(x => x[0] === 'mess-skips') ? ['mess', 'mess-menu', 'mess-skips', 'kitchen'] : flat.map(x => x[0]);
   const main = pref.map(k => flat.find(x => x[0] === k)).filter(Boolean).slice(0, 4);
@@ -72,7 +83,7 @@ function bottomNav() {
   if (hasManyHostels()) return [...main, ['pgswitch', shortPg(), 'building']];
   return [...main, flat.length > main.length ? ['more', 'More', 'grid'] : ['me', 'Profile', 'user']];
 }
-const hasManyHostels = () => { const c = ctx(); return !!c.hostelId && c.role !== 'resident' && c.role !== 'emitra' && (contexts().length > 1 || String(c.key || '').startsWith('super:')); };
+const hasManyHostels = () => { const c = ctx(); return !!c.hostelId && c.role !== 'resident' && c.role !== 'emitra' && c.role !== 'agent' && (contexts().length > 1 || String(c.key || '').startsWith('super:')); };
 // "Sunrise Boys PG" -> "Sunrise": short enough for the bottom bar, enough to know where you are.
 const shortPg = () => { const p = String((Store.hostel() || {}).name || '').trim().split(/\s+/); let w = p[0] || ''; if (w.length < 4 && p[1]) w += ' ' + p[1]; return w.length > 9 ? w.slice(0, 8) + '…' : w; };
 function badgeFor(k) {
@@ -372,6 +383,8 @@ async function afterLogin() {
     }
   }
   if (Store.me.is_super) await loadScript('/js/ui-admin.js').catch(e => console.error(e));
+  // No hostel membership: maybe an outsourced verification agent. Asked only then, so other logins pay nothing for it.
+  if (!contexts().length && typeof WF !== 'undefined') { try { Store.agent = (await WF.call('agent_me')).agent; } catch (e) { Store.agent = null; } }
   if (!contexts().length) { renderNoAccess(); return; }
   if (Store.me.must_change) toast('Please change your password from Profile', 'ok');
   await chooseContext();
@@ -905,16 +918,16 @@ window.addEventListener('unhandledrejection', e => oops(e.reason));
 const softRefresh = async () => {
   if (!Store.ctx || !Store.ctx.hostelId || document.hidden) return;
   try { await Store.sync(); } catch (e) { console.warn(e); }
-  // Settings and modules (the platform admin's changes) normally arrive live; without the live channel, fetch them here
-  if (CLOUD && (!Live.up || Date.now() - Store.metaAt > 300e3)) { try { await Store.refreshMeta(); } catch (e) { console.warn(e); } }
+  // Settings, modules and logins (the platform admin's or owner's changes) never ring the doorbell: fetched here once they are 10 minutes old
+  if (CLOUD && Store.metaStale()) { try { await Store.refreshMeta(); } catch (e) { console.warn(e); } }
 };
-// An app that has been in the background for a while gives its live connection back (free plans allow only 200 at once, and a phone keeps
-// the page alive for hours). Coming back reconnects at once and catches up on anything missed, so nothing is lost and nobody notices.
+// An app in the background gives its live connection back (Realtime is billed by peak connections, and a phone keeps the page alive for
+// hours). 20 s of grace covers a quick trip to the camera or the UPI app; coming back reconnects at once and the foreground sync catches up.
 let liveIdle = null;
 document.addEventListener('visibilitychange', () => {
   clearTimeout(liveIdle);
   if (!document.hidden) { Store.wake(); if (typeof Live !== 'undefined') Live.watch(); softRefresh(); if (Store.ctx && Store.ctx.hostelId) { try { runAutomation(); } catch (e) { console.error(e); } } }
-  else { Store.flush().catch(() => {}); liveIdle = setTimeout(() => { if (document.hidden && typeof Live !== 'undefined') Live.close(true); }, 90e3); }
+  else { Store.flush().catch(() => {}); liveIdle = setTimeout(() => { if (document.hidden && typeof Live !== 'undefined') Live.close(true); }, 20e3); }
 });
 // Self-rescheduling instead of setInterval, so the gap can grow while nothing is happening.
 (function pollLoop() {

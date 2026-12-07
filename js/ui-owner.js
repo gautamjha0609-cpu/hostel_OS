@@ -738,9 +738,12 @@ A.checkin = (el, opts = {}) => {
       { name: 'name', label: 'Full name', value: (opts && opts.name) || '', required: true, maxlength: 80 },
       { name: 'phone', label: 'Mobile (WhatsApp)', type: 'tel', value: (opts && opts.phone) || '', required: true, maxlength: 10, placeholder: '10-digit mobile' },
       { name: 'email', label: 'Email address', type: 'email', value: (opts && opts.email) || '', maxlength: 80, placeholder: 'name@example.com', required: true },
+      { name: 'guardianRel', label: 'Parent / guardian is the', type: 'select', value: 'father', options: GUARDIAN_RELATIONS, required: true },
       { name: 'guardian', label: 'Parent / guardian name', maxlength: 80, required: true }, { name: 'guardianPhone', label: 'Guardian mobile', type: 'tel', maxlength: 10, placeholder: '10-digit mobile', required: true },
       { name: 'college', label: 'College / office', maxlength: 120, required: true }, { name: 'idNo', label: 'Aadhaar card number', maxlength: 12, placeholder: '12-digit Aadhaar', required: true },
-      { name: 'address', label: 'Home address', full: true, maxlength: 240, required: true },
+      { name: 'address', label: 'Permanent address', full: true, maxlength: 240, required: true },
+      // central onboarding: what the police need, asked here once (the parent / guardian above is not asked again)
+      ...(typeof wfOnbOn === 'function' && wfOnbOn() ? pvCheckInFields() : []),
       { type: 'section', label: 'Room & money' },
       { name: 'bed', label: 'Room & bed', type: 'select', options: bedOpts, value: pre, required: true },
       { name: 'checkIn', label: 'Check-in date', type: 'date', value: today(), required: true },
@@ -754,12 +757,23 @@ A.checkin = (el, opts = {}) => {
       { type: 'section', label: 'Documents' },
       ...req.map((d, i) => ({ name: 'doc' + i, label: d, type: 'file', accept: 'image/jpeg,image/png,image/webp', required: true })),
       { type: 'html', html: docsNote() },
+      // central onboarding: a resident whose police verification is already done pays no fee, but must give the reference + certificate
+      ...(typeof wfOnbOn === 'function' && wfOnbOn() ? [
+        { type: 'section', label: 'Police verification' },
+        { name: 'pvPrior', label: 'Police verification already done?', type: 'checkbox', value: false, full: true, info: t('Yes: no onboarding fee. Enter the previous reference ID and upload the certificate (photo or PDF, max 3 MB). The HostelOS team checks it before approving.') },
+        { name: 'pvRef', label: 'Previous PV reference ID', maxlength: 40, plain: true, hidden: true },
+        { name: 'pvCert', label: 'Police verification certificate (photo or PDF)', type: 'file', accept: CERT_ACCEPT, hidden: true },
+        // the fee the super admin set for this PG (never typed here)
+        ...(wf.onbFee ? [{ type: 'html', key: 'feeNote', html: `<div class="note">${ico('shield', 'sm')} ${esc(t('Police verification fee'))}: <b>${inr(wf.onbFee)}</b></div>` }] : []),
+      ] : []),
       { type: 'section', label: 'App login' },
       { name: 'login', label: 'Create app login for resident', type: 'checkbox', value: true, hint: t('User ID = mobile.hostel, password = mobile number. They can change it later.') },
     ],
     onChange: (v, form, changed) => {
       // Previous entry: switches on for a past check-in date (the owner can still change it), then draws the old-bills table
       prevEntryOnChange(v, form, changed, 'checkIn');
+      if ('pvPrior' in v) { showField(form, 'pvRef', !!v.pvPrior); showField(form, 'pvCert', !!v.pvPrior); showField(form, 'feeNote', !v.pvPrior); }
+      if ('fatherName' in v) showField(form, 'fatherName', v.guardianRel !== 'father');
       if (changed === 'meterNow' || changed === 'meterNowReset' || changed === 'bed') meterGuard(form, v, 'meterNow', String(v.bed || '').split('|')[0], true);
       if (changed === 'bed') { const rm = roomById(String(v.bed).split('|')[0]); if (rm) { const br = bedRent(rm, String(v.bed).split('|')[1]); setField(form, 'rent', br); setField(form, 'deposit', depositFor(br, rm)); setMeterHint(form, 'meterNow', rm.id); } }
     },
@@ -780,6 +794,15 @@ A.checkin = (el, opts = {}) => {
       if (!/^[0-9]{10}$/.test(phone10(v.guardianPhone))) return t('Enter a valid 10-digit guardian mobile number');
       const aad = String(v.idNo || '').replace(/[^0-9]/g, '');
       if (aad.length !== 12) return t('Aadhaar number must be exactly 12 digits');
+      // the police verification form (central onboarding), checked before anything is saved
+      let pvForm = null;
+      if ('policeStation' in v) { pvForm = pvCheckInForm(v); if (typeof pvForm === 'string') return pvForm; }
+      // already police-verified: both the reference ID and a real image / PDF certificate, checked before anything is saved
+      let prior = null;
+      if (v.pvPrior) {
+        const ref = pvRefNorm(v.pvRef); if (!ref) return t('Enter the previous police verification reference ID: 4-40 letters, digits, / - . _');
+        try { prior = { ref, prep: await pvPrepareCert((v.pvCert || [])[0]) }; } catch (e) { return e.message; }
+      }
       const [roomId, bed] = v.bed.split('|');
       // Settle the room's electricity up to the moment this person moves in, before they
       // exist as an occupant — otherwise they inherit a share of units used before they came.
@@ -813,6 +836,8 @@ A.checkin = (el, opts = {}) => {
       let login = null;
       if (v.login) login = await createResidentLogin(r).catch(e => { toast(t('Login not created: {m}', { m: e.message }), 'bad'); return null; });
       if (files.length) uploadDocs('res', r.id, files);
+      Store.patch(r.id, { guardianRelation: v.guardianRel || '', ...(pvForm ? { gender: pvForm.gender, dob: pvForm.dob, policeStation: pvForm.police_station, district: pvForm.district, state: pvForm.state, fatherName: pvForm.father_name } : {}) });
+      if (pvForm && typeof onbAfterCheckIn === 'function') onbAfterCheckIn(r.id, { form: pvForm, prior, phone: phone10(v.phone) });
       if (typeof checkAndAutoSendAgreement === 'function') {
         try { checkAndAutoSendAgreement(r.id); } catch (e) { /* ignore */ }
       }

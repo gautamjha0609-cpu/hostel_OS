@@ -847,12 +847,12 @@ async function admPvLoad(force) {
   p.loading = false; render();
 }
 PAGES['admin-pv'] = {
-  title: 'Police verification', ...superOnly,
+  title: 'Verification overview', ...superOnly,
   render() {
     if (!adm.data) return admWait('Police verification');
     if (adm.data.error) return admErr();
     const hs = pvaHostels(), p = adm.pv;
-    if (!hs.length) return `${head('Police verification')}<div class="card">${empty('No hostel yet', 'Open a hostel, go to Modules and switch on "Police verification done by Sarvlekh team".')}</div>`;
+    if (!hs.length) return `${typeof pvOverviewCard === 'function' ? pvOverviewCard() : ''}${head('Police verification')}<div class="card">${empty('No hostel yet', 'Open a hostel, go to Modules and switch on "Police verification done by Sarvlekh team".')}</div>`;
     if (p.error) return `${head('Police verification')}<div class="card">${empty('Could not load', p.error, btn('Try again', 'pvareload'))}</div>`;
     if (!p.rows) { admPvLoad(); return `${head('Police verification')}<div class="stack"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>`; }
     const hsel = curFlt('pvh', ''), f = curFlt('pvf', 'none');
@@ -863,7 +863,7 @@ PAGES['admin-pv'] = {
     const chip = ([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-act="flt" data-key="pvf" data-v="${k}">${esc(t(l))} <span class="chip-n">${k === 'all' ? scoped.length : n(k)}</span></button>`;
     const row = r => { const [sl, sc] = PVA_STATE[pvaState(r)], pv = r.pv || {};
       return li({ lead: avatar(r.name || '?'), t: r.name || '?', d: [hs.length > 1 ? r._h.name : '', r._roomNo ? `${t('Room')} ${r._roomNo}${r.bed ? '-' + r.bed : ''}` : '', r.checkIn ? t('since {d}', { d: fmtShort(r.checkIn) }) : '', pv.refNo ? `${t('Ref')} ${pv.refNo}` : ''].filter(Boolean).join(' · '), end: badge(sl, sc), act: 'pvaopen', attrs: `data-h="${r._h.id}" data-id="${esc(r.id)}"` }); };
-    return `${head('Police verification', t('{n} hostels use the Sarvlekh team', { n: hs.length }))}
+    return `${typeof pvOverviewCard === 'function' ? pvOverviewCard() : ''}${head('Police verification', t('{n} hostels use the Sarvlekh team', { n: hs.length }))}
       <div class="mini-kpis"><div class="bad"><b>${n('none')}</b><span>${esc(t('Pending'))}</span></div><div><b>${n('submitted')}</b><span>${esc(t('Submitted'))}</span></div><div><b>${n('verified')}</b><span>${esc(t('Completed'))}</span></div><div><b>${n('rejected')}</b><span>${esc(t('Rejected'))}</span></div></div>
       <div class="tool">${hs.length > 1 ? `<select class="hsel" data-flt="pvh" aria-label="${esc(t('Hostel'))}"><option value="">${esc(t('All hostels'))}</option>${hs.map(h => `<option value="${h.id}" ${h.id === hsel ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select>` : ''}${searchBox('pva', 'Search name, mobile, Aadhaar, hostel')}<span class="sp"></span>${btn('', 'pvareload', `aria-label="${esc(t('Refresh'))}"`, 'sm', 'sync')}</div>
       <div class="chips">${tabs.map(chip).join('')}</div>
@@ -895,7 +895,8 @@ function pvaDetail(r) {
     }
   }, 50);
 }
-A.pvaopen = el => { const r = pvaRes(el); if (r) pvaDetail(r); };
+// a resident under central onboarding is handled in the PV workspace (the super admin's own screen, never an owner panel)
+A.pvaopen = el => { const r = pvaRes(el); if (!r) return; if (r.pv && r.pv.verificationId) return go('admin-pvw/' + r.pv.verificationId); pvaDetail(r); };
 A.pvacopyall = async el => { const r = pvaRes(el); if (!r) return; try { await navigator.clipboard.writeText(pvaLines(pvSheet(r, r._h, r._room))); toast(t('Copied')); } catch (e) { toast(t('Could not copy'), 'bad'); } };
 // A one-page verification form with every detail, to print or save as PDF from the browser
 A.pvaprint = el => {

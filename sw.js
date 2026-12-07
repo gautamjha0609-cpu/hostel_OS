@@ -6,7 +6,7 @@
 // most once every 12 hours. A deploy is picked up immediately when VERSION changes; Vercel stamps a new
 // VERSION on every deploy (build command in vercel.json), no manual step.
 // API, Supabase and Google calls are never cached.
-const VERSION = 'hostelos-202611221814';
+const VERSION = 'hostelos-202612062005';
 const locHost = (typeof self !== 'undefined' && self.location && (self.location.hostname || (self.location.origin ? new URL(self.location.origin).hostname : ''))) || (typeof location !== 'undefined' && location.hostname) || '';
 const locPort = (typeof self !== 'undefined' && self.location && (self.location.port || (self.location.origin ? new URL(self.location.origin).port : ''))) || (typeof location !== 'undefined' && location.port) || '';
 const isDev = /^(localhost|127\.0\.0\.1|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(locHost) || locPort === '5176' || locPort === '5177';
@@ -14,7 +14,7 @@ const REFRESH_MS = 12 * 3600e3;
 const SHELL = [
   './', './index.html', './pay.html', './visit.html', './join.html', './site.html', './manifest.webmanifest', './css/app.css', './css/site.css',
   './js/config.js', './js/theme.js', './js/pwa.js', './js/mascot.js', './js/geo.js', './js/core.js', './js/data.js', './js/domain.js', './js/app.js',
-  './js/ui-owner.js', './js/ui-ops.js', './js/ui-settings.js', './js/ui-resident.js', './js/start.js', './js/pay.js', './js/visit.js', './js/join.js', './js/site.js',
+  './js/ui-owner.js', './js/ui-ops.js', './js/ui-settings.js', './js/ui-resident.js', './js/ui-verify.js', './js/start.js', './js/pay.js', './js/onboard-pay.js', './js/visit.js', './js/join.js', './js/site.js',
   './icons/icon.svg', './icons/favicon-32.png', './icons/icon-192.png', './icons/apple-touch-icon.png', './img/login-phone.webp', './img/login-desktop.webp',
   // fetched on demand (Hindi, QR codes, super admin) — cached by the fetch handler when used
 ];

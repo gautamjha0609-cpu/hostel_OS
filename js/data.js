@@ -14,6 +14,13 @@ const EMAIL_DOMAIN = CFG.AUTH_EMAIL_DOMAIN || 'login.hostelos.app';
 // Old day-wise logs are not downloaded on first load (still kept in the database).
 const ARCHIVE_KINDS = ['gate', 'bmail', 'skip', 'tiffin', 'hkt', 'hkf', 'served', 'ntf', 'log', 'laundry', 'leave', 'rinfo'];
 const ARCHIVE_DAYS = 120;
+// The high-volume day logs (gate entries, cleaning tasks, notifications…) need far less history on a phone than the
+// mess and request kinds (skips/tiffins feed last month's mess bill). They are cut at 60 days; the rest keeps 120.
+const ARCHIVE_SHORT_DAYS = 60;
+const ARCHIVE_LONG_KINDS = ['skip', 'tiffin', 'laundry', 'leave', 'rinfo'];
+const archiveCut = kind => addDays(today(), -(ARCHIVE_LONG_KINDS.includes(kind) ? ARCHIVE_DAYS : ARCHIVE_SHORT_DAYS));
+// Only the columns the app reads back (fromRow): hostel_id, updated_by, res_id, room_id and day are dead weight on every sync.
+const DOC_COLS = 'id,kind,data,updated_at,deleted';
 // Name the columns instead of select=*: the app never uses the rest, and the SaaS billing
 // columns on orgs are not granted to ordinary members at all, so select=* would be refused.
 const ORG_COLS = 'id,name,status,modules,max_hostels,max_beds';
@@ -250,9 +257,9 @@ const Cloud = {
   async pull(hostelId, cursor) {
     const rows = [];
     let since = cursor ? new Date(new Date(cursor).getTime() - 2000).toISOString() : null;
-    const archive = since ? '' : `&or=(day.is.null,day.gte.${addDays(today(), -ARCHIVE_DAYS)})`;
+    const archive = since ? '' : `&or=(day.is.null,day.gte.${addDays(today(), -ARCHIVE_SHORT_DAYS)},and(kind.in.(${ARCHIVE_LONG_KINDS.join(',')}),day.gte.${addDays(today(), -ARCHIVE_DAYS)}))`;
     for (let page = 0; page < 50; page++) {
-      const q = `docs?hostel_id=eq.${hostelId}${since ? `&updated_at=gte.${encodeURIComponent(since)}` : ''}${archive}&order=updated_at.asc,id.asc&limit=1000`;
+      const q = `docs?select=${DOC_COLS}&hostel_id=eq.${hostelId}${since ? `&updated_at=gte.${encodeURIComponent(since)}` : ''}${archive}&order=updated_at.asc,id.asc&limit=1000`;
       const batch = await this.rest(q);
       rows.push(...batch);
       if (batch.length < 1000) break;
@@ -435,6 +442,8 @@ const Demo = {
     user('u10', '9876543210', 'Rajesh Singhal', '9876543210', '9876543210'); mem('u10', 'org_aravali', null, 'owner');
     user('u11', '9811100001.aravali', 'Aryan Sharma', '9811100001', '9811100001'); mem('u11', 'org_aravali', 'h_aravali', 'resident', 'res-aravali-1');
     user('u12', '9812345678.sunrise', 'Resident (Test User)', '9812345678', '9812345678'); mem('u12', 'org1', 'h1', 'resident', 'res-1');
+    // outsourced verification agent (E-Mitra): no hostel membership, works through its assignments (js/ui-verify.js)
+    user('u13', 'agent.demo', 'Demo Verification Agent', '9876500013', '9876500013');
     if (changed) LS.set(DKEY, Demo.db);
   },
   uid() { return this.session && this.session.uid; },
@@ -601,6 +610,10 @@ const Store = {
     await this.refreshMeta();
   },
   metaSig: '', metaAt: 0,
+  // Logins, hostels, modules and settings change rarely (the doorbell never rings for them), yet one refresh is four
+  // requests and carries every hostel's settings. Fetched when older than this; "Sync now" and login always fetch.
+  META_TTL: 600e3,
+  metaStale(ms = this.META_TTL) { return Date.now() - (this.metaAt || 0) > ms; },
   async refreshMeta() {
     const m = await Backend.loadMeta();
     this.me = m.me; this.members = m.members; this.orgs = m.orgs; this.hostels = m.hostels;
@@ -653,12 +666,12 @@ const Store = {
    * without limit. Drop the same window locally — the rows stay in Postgres and come back
    * on demand. Anything still waiting in the outbox is never pruned. */
   prune() {
-    const cut = addDays(today(), -ARCHIVE_DAYS);
+    const cuts = {};
     const pending = new Set(this.outbox.map(r => r.id));
     let n = 0;
     for (const [id, d] of this.docs) {
       if (pending.has(id)) continue;
-      if (ARCHIVE_KINDS.includes(d.kind) && d.date && String(d.date).slice(0, 10) < cut) { this.docs.delete(id); n++; }
+      if (ARCHIVE_KINDS.includes(d.kind) && d.date && String(d.date).slice(0, 10) < (cuts[d.kind] || (cuts[d.kind] = archiveCut(d.kind)))) { this.docs.delete(id); n++; }
       else if (d._del && d._u && d._u < new Date(Date.now() - 7 * 864e5).toISOString()) { this.docs.delete(id); n++; }
     }
     if (n) this.byKind = new Map();
@@ -742,11 +755,14 @@ const Store = {
   RES_POLL_MAX: 600e3,
   // While the live channel (Realtime) is connected, every change already arrives by itself, so polling is only a safety net.
   LIVE_POLL: 120e3, RES_LIVE_POLL: 300e3,
+  // ±15 % jitter, fixed per device, so phones that opened together (a deploy reload, the morning roll call) drift apart
+  // instead of asking the database in the same second for the rest of the day.
+  JITTER: 0.85 + Math.random() * 0.3,
   pollDelay() {
-    if (typeof Live !== 'undefined' && Live.up) return typeof isResident === 'function' && !!this.ctx && isResident() ? this.RES_LIVE_POLL : this.LIVE_POLL;
+    if (typeof Live !== 'undefined' && Live.up) return Math.round((typeof isResident === 'function' && !!this.ctx && isResident() ? this.RES_LIVE_POLL : this.LIVE_POLL) * this.JITTER);
     const res = typeof isResident === 'function' && !!this.ctx && isResident();
     const lo = res ? this.RES_POLL_MIN : this.POLL_MIN, hi = res ? this.RES_POLL_MAX : this.POLL_MAX;
-    return Math.min(hi, lo * Math.pow(2, Math.min(this.idleMisses, 3)));
+    return Math.round(Math.min(hi, lo * Math.pow(2, Math.min(this.idleMisses, 3))) * this.JITTER);
   },
   wake() { this.idleMisses = 0; },
 
@@ -815,6 +831,9 @@ const Store = {
     if (typeof AuthCache !== 'undefined') AuthCache.clear();
     try { Object.keys(localStorage).filter(k => k.startsWith(`hostelos.cache.${uidv}`) || k.startsWith(`hostelos.meta.${uidv}`)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
     try { for (const k of await IDB.keys()) if (String(k).startsWith(`hostelos.cache.${uidv}`)) await IDB.del(k); } catch (e) { /* ignore */ }
+    // ID papers opened on this device (Aadhaar, photos) must not stay behind for the next person who logs in here
+    try { if (typeof caches !== 'undefined') await caches.delete('hostelos-docs-v1'); } catch (e) { /* ignore */ }
+    if (typeof Files !== 'undefined') Files._urlCache.clear();
     this.me = null; this.ctx = null; this.docs = new Map(); this.byKind = new Map(); this.outbox = [];
     return { ok: true };
   },
@@ -828,7 +847,7 @@ const Store = {
  * app already does. Row-level security applies to the stream, so a login only hears about its own data.
  * If the socket cannot be opened (offline, a blocked network) nothing breaks: polling still runs. */
 const Live = {
-  ws: null, up: false, ref: 0, hb: null, retry: 0, rt: null, key: '', tok: '', timers: {}, joined: {},
+  ws: null, up: false, ref: 0, hb: null, retry: 0, rt: null, key: '', tok: '', timers: {}, joined: {}, RESIDENT_LIVE: false,
   /* Doorbell channels (Supabase Realtime Broadcast, private). The database rings only for what someone must see at once
    * (a UPI claim, a new application, a visitor at the gate, a complaint, a skip or tiffin, a payment, a notification):
    *   h:<hostel id>            owner, manager and staff of the hostel
@@ -838,7 +857,10 @@ const Live = {
   topics() {
     const c = Store.ctx || {};
     if (!c.hostelId) return [];                                   // super admin without a hostel: background sync only
-    if (c.role === 'resident') return c.refId ? [`r:${c.hostelId}:${c.refId}`] : [];
+    // Residents are ~94 % of all logins. A socket each is the largest Realtime bill (peak connections) for news that can
+    // wait a minute or two: their app syncs the moment it comes to the screen and every 3-10 min while it is open.
+    // Flip RESIDENT_LIVE to true to give them their own channel again (`r:<hostel id>:<res id>`).
+    if (c.role === 'resident') return this.RESIDENT_LIVE && c.refId ? [`r:${c.hostelId}:${c.refId}`] : [];
     return [`h:${c.hostelId}`];
   },
   watch() {
@@ -866,10 +888,15 @@ const Live = {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       const t = String(m.topic || '').replace(/^realtime:/, '');
       if (m.event === 'phx_reply' && tp.includes(t)) {
-        if (m.payload && m.payload.status === 'ok') { this.joined[t] = true; this.up = tp.every(x => this.joined[x]); this.retry = 0; this.note('docs'); this.note('meta'); }   // catch up on anything missed while it was down
+        if (m.payload && m.payload.status === 'ok') {
+          this.joined[t] = true; this.up = tp.every(x => this.joined[x]); this.retry = 0;
+          // catch up on anything missed while it was down, unless the foreground sync that reopened this socket just did
+          if (Date.now() - (Store.lastSync || 0) > 15e3) this.note('docs');
+          if (typeof Store.metaStale !== 'function' || Store.metaStale()) this.note('meta');
+        }
         else { this.joined[t] = false; this.up = false; }
       } else if (m.event === 'broadcast' && tp.includes(t)) {
-        this.note('docs');
+        this.note('docs', 250 + Math.floor(Math.random() * 1500));   // every staff phone of the hostel hears the same bell: spread their syncs
       } else if ((m.event === 'phx_error' || m.event === 'phx_close') && tp.includes(t)) {
         this.joined[t] = false; this.up = false;
       }
@@ -879,13 +906,13 @@ const Live = {
   },
   later() { clearTimeout(this.rt); if (!Cloud.session || document.hidden) return; this.retry++; this.rt = setTimeout(() => this.open(), Math.min(30000, 1000 * Math.pow(2, Math.min(this.retry, 5)))); },
   // Many rows can change in one go (a bulk bill run); wait a moment and do the work once.
-  note(what) {
+  note(what, delay = 250) {
     clearTimeout(this.timers[what]);
     const run = () => {
       if (what === 'docs') { if (Store.syncing) { this.timers[what] = setTimeout(run, 400); return; } Store.wake(); Store.sync().catch(() => {}); }
       else Store.refreshMeta().catch(() => {});
     };
-    this.timers[what] = setTimeout(run, 250);
+    this.timers[what] = setTimeout(run, delay);
   },
 };
 if (typeof window !== 'undefined') window.Live = Live;
@@ -973,18 +1000,22 @@ const Files = {
     try {
       const d = await Cloud.http(`${CFG.SUPABASE_URL}/storage/v1/object/sign/${DOC_BUCKET}/${path}`, { method: 'POST', body: { expiresIn: 600 } });
       const signedUrl = `${CFG.SUPABASE_URL}/storage/v1${d.signedURL || d.signedUrl}`;
-      this._urlCache.set(path, { url: signedUrl, exp: Date.now() + 540e3 });
 
-      // Cache document response in CacheStorage in background
+      // Download the file ONCE: keep it on this device and hand the screen a local link. Before, the background copy and
+      // the <img> each downloaded it, so every paper opened cost twice its size in Storage egress.
       if (typeof caches !== 'undefined') {
-        fetch(signedUrl).then(async (res) => {
+        try {
+          const res = await fetch(signedUrl);
           if (res.ok) {
-            const cache = await caches.open('hostelos-docs-v1');
-            await cache.put(path, res);
+            const blob = await res.blob();
+            caches.open('hostelos-docs-v1').then(c => c.put(path, new Response(blob, { headers: { 'Content-Type': blob.type || 'image/jpeg' } }))).catch(() => {});
+            const localUrl = URL.createObjectURL(blob);
+            this._urlCache.set(path, { url: localUrl, exp: Date.now() + 86400e3 });
+            return localUrl;
           }
-        }).catch(() => {});
+        } catch (err) { /* fall back to the signed link */ }
       }
-
+      this._urlCache.set(path, { url: signedUrl, exp: Date.now() + 540e3 });
       return signedUrl;
     } catch (e) {
       if (e.offline) throw e;

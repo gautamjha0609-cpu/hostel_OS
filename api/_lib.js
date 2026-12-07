@@ -77,7 +77,7 @@ async function caller(req) {
     rest('members', `?user_id=eq.${uid}&active=eq.true&select=*`),
   ]);
   if (!profile || !profile.active) throw new HttpError(403, 'Account disabled');
-  const who = { id: uid, isSuper: profile.is_super, members };
+  const who = { id: uid, isSuper: profile.is_super, members, name: profile.full_name || null, username: profile.username || null };
   if (WHO.size > 500) for (const [k, v] of WHO) if (v.at < now - WHO_MS) WHO.delete(k);
   WHO.set(token, { at: now, who });
   return who;

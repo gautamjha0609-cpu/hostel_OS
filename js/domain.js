@@ -583,6 +583,9 @@ const pvPending = () => activeRes().filter(pvDue).sort((a, b) => a.checkIn.local
 
 function pvSet(resId, patch) {
   const r = resById(resId); if (!r) return null;
+  // A resident under central onboarding has a verification request handled by the HostelOS team;
+  // its status is written by the server only (the database rewrites any local change anyway).
+  if (pvOf(r).verificationId && !isSuper()) throw new AppError('Police verification for this resident is handled by the HostelOS verification team');
   const pv = { ...pvOf(r), ...patch };
   if (patch.status && patch.status !== pvOf(r).status) pv.changedOn = today();
   Store.patch(resId, { pv });
@@ -628,11 +631,14 @@ function admitSignup(signupId, { roomId, bed, rent, deposit, checkIn: from = tod
     name: a.name, phone: a.phone, guardian: a.guardian, guardianPhone: a.guardianPhone,
     email: a.email, idNo: a.idNo, address: a.address, college: a.college, lang: a.lang,
     roomId, bed, rent, deposit, checkIn: from, food, accessories, ...(firstRent != null ? { firstRent } : {}),
+    // links the resident to the onboarding the QR applicant already started (fee paid, PV form sent)
+    signupId: a.id,
   });
   // the papers they uploaded move with them, so nobody re-asks for an Aadhaar already on file
   if ((a.docs || []).length) Store.patch(r.id, { docs: a.docs.map(d => ({ ...d })) });
   // credit a verification the resident did themselves; the owner can still change it
-  if (a.pv && (a.pv.self || a.pv.refNo)) {
+  // (not when the central verification team handles it: that record is the server's)
+  if (a.pv && (a.pv.self || a.pv.refNo) && !(a.pv && a.pv.requestNo)) {
     pvSet(r.id, {
       status: a.pv.refNo ? 'submitted' : 'none', refNo: a.pv.refNo || '', state: a.pv.state || '',
       submittedOn: a.pv.refNo ? (a.date || today()) : null, note: t('Filed by the resident at registration')
@@ -2175,7 +2181,7 @@ function checkIn(o) {
   const id = o.id || uid('res-');
   const rent = o.rent === '' || o.rent == null || isNaN(o.rent) ? +room.rent || 0 : Math.max(0, +o.rent || 0);
   const deposit = Math.max(0, +o.deposit || 0);
-  const r = Store.put('res', { id, resId: id, name, phone, guardian: o.guardian || '', guardianPhone: phone10(o.guardianPhone), email: o.email || '', idNo: o.idNo || '', address: o.address || '', college: o.college || '', roomId: room.id, bed: bed.id, rent, deposit, depositRefundable: (S().deposit || {}).refundable !== false, depositFee: deposit > 0 ? Math.min(deposit, round2(Math.max(0, +(S().deposit || {}).nonRefundable || 0))) : 0, depositRule: (S().deposit || {}).mode || 'custom', checkIn: o.checkIn || today(), status: 'active', credit: 0, food: o.food !== false, docs: [], lang: o.lang || 'en', notes: o.notes || '', billingPolicy: o.billingPolicy || null, accessories: Array.isArray(o.accessories) && o.accessories.length ? { given: o.accessories.slice(), at: o.checkIn || today(), returned: null, missing: [] } : null });
+  const r = Store.put('res', { id, resId: id, name, phone, guardian: o.guardian || '', guardianPhone: phone10(o.guardianPhone), email: o.email || '', idNo: o.idNo || '', address: o.address || '', college: o.college || '', roomId: room.id, bed: bed.id, rent, deposit, depositRefundable: (S().deposit || {}).refundable !== false, depositFee: deposit > 0 ? Math.min(deposit, round2(Math.max(0, +(S().deposit || {}).nonRefundable || 0))) : 0, depositRule: (S().deposit || {}).mode || 'custom', checkIn: o.checkIn || today(), status: 'active', credit: 0, food: o.food !== false, docs: [], lang: o.lang || 'en', notes: o.notes || '', billingPolicy: o.billingPolicy || null, ...(o.signupId ? { signupId: o.signupId } : {}), accessories: Array.isArray(o.accessories) && o.accessories.length ? { given: o.accessories.slice(), at: o.checkIn || today(), returned: null, missing: [] } : null });
   setBed(room.id, bed.id, { status: 'occ', resId: r.id });
   const ym = ymOf(r.checkIn);
   const rPolicy = (o.billingPolicy) || S(null, r.id).rent || {};

@@ -1,0 +1,106 @@
+// Onboarding fee on pay.html: pay.html?onb=<registration id>&t=<link token>[&order_id=onb_...]
+// Opened by a QR applicant right after registering, or from the link the owner / resident app
+// shares. The amount comes from the server (Super Admin's setting). The page NEVER decides that a
+// payment succeeded: it only asks the server, which asks the payment gateway.
+// Pure vanilla JavaScript (CSP: no inline script). pay.js stays idle when ?onb= is present.
+(function () {
+  'use strict';
+  var q = new URLSearchParams(location.search);
+  var ONB = q.get('onb') || '', TOKEN = q.get('t') || '';
+  if (!ONB) return;
+  var box = document.getElementById('box');
+  if (!box) return;
+  var orderId = q.get('order_id') || '';
+  var TYPE = q.get('type') === 'renewal' ? 'renewal' : 'onboarding';
+  var st = { info: null, status: 'LOADING', upi: null, amount: 0, polls: 0, timer: null, msg: '' };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var inr = function (n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }); };
+  document.title = 'Onboarding fee';
+
+  function api(action, extra) {
+    return fetch('/api/public?sub=onboarding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: action, id: ONB, t: TOKEN }, extra || {})) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || 'Something went wrong. Please try again.'); return j; }); });
+  }
+  function qr(text) {
+    if (typeof qrcode === 'undefined' || !text) return '';
+    try { var c = qrcode(0, 'M'); c.addData(text); c.make(); return c.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } catch (e) { return ''; }
+  }
+  function card(inner) { box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="" width="72" height="72"><div class="card" style="text-align:center">' + inner + '</div>'; bind(); }
+  function bind() {
+    var b = document.getElementById('onb-pay'); if (b) b.onclick = startPay;
+    var c = document.getElementById('onb-check'); if (c) c.onclick = function () { st.polls = 0; check(true); };
+  }
+
+  function render() {
+    var i = st.info || {};
+    if (st.status === 'LOADING') return card('<div class="spin"></div><p class="muted">Loading…</p>');
+    if (st.status === 'ERROR') return card('<h2>Payment link</h2><p>' + esc(st.msg) + '</p>');
+    var head = '<h2 style="margin:6px 0 2px">' + esc(i.pg || 'Your PG') + '</h2><div class="muted sm">' + esc(i.name ? 'Hi ' + i.name + ' · ' : '') + 'Onboarding fee</div>';
+    // police verification already done elsewhere: there is no fee to pay at all (not a payment)
+    if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') return card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your police verification is already done. The HostelOS verification team will check your reference ID and certificate.</p>');
+    if (st.status === 'PAID' || (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived'))) {
+      var last = (i.last || []).filter(function (p) { return p.status === 'paid'; })[0] || {};
+      return card(head + '<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:52px;height:52px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
+        '<h3 style="color:#1a8f3c">' + (i.payment_status === 'waived' ? 'No fee due' : 'Payment verified') + '</h3>' +
+        (last.txn ? '<dl class="kv" style="text-align:left;font-size:13px"><dt>Amount</dt><dd>' + inr(last.amount) + '</dd><dt>Transaction ID</dt><dd><code>' + esc(last.txn) + '</code></dd><dt>Date</dt><dd>' + esc(new Date(last.paid_at || Date.now()).toLocaleString('en-IN')) + '</dd></dl>' : '') +
+        '<p class="hint">A confirmation e-mail has been sent to you. Your police verification takes 3–5 working days.</p>' +
+        (i.admission_status === 'admitted' ? '<div class="badge ok">Registration complete</div>' : '<p class="hint">The hostel completes your admission (room and bed).</p>'));
+    }
+    if (st.status === 'CHECKOUT') {
+      var p = st.upi || {}, any = p.default || p.gpay || p.phonepe || p.paytm || '';
+      var app = function (label, uri, bg) { return uri ? '<a class="btn block" style="background:' + bg + ';color:#fff;margin-top:8px" href="' + esc(uri) + '">' + esc(label) + '</a>' : ''; };
+      return card(head + '<div class="big" style="margin:14px 0 4px;font-weight:700">' + inr(st.amount) + '</div>' +
+        app('Pay with PhonePe', p.phonepe, '#5f259f') + app('Pay with Google Pay', p.gpay, '#1a73e8') + app('Pay with Paytm', p.paytm, '#00baf2') + app('Pay with any UPI app', p.default || p.bhim, '#0f766e') +
+        (any ? '<div style="margin:14px auto;max-width:220px">' + qr(any) + '</div><div class="hint">Or scan this QR with any UPI app</div>' : '<p class="hint">Opening the payment page…</p>') +
+        '<p class="hint" id="onb-msg" style="margin-top:12px">Waiting for the bank to confirm… do not close this page.</p>' +
+        '<button class="btn block" id="onb-check" style="margin-top:8px">I have paid — check now</button>');
+    }
+    if (st.status === 'FAILED') {
+      return card(head + '<p style="margin:16px 0;color:#b91c1c">' + esc(st.msg || 'The payment was not completed.') + '</p><button class="btn primary block" id="onb-pay">Try again · ' + inr(i.amount) + '</button>');
+    }
+    if (TYPE === 'renewal') return card(head + '<p style="margin:16px 0">Annual renewal of your HostelOS registration.</p><button class="btn primary block" id="onb-pay">Pay renewal fee</button>');
+    return card(head + '<div class="big" style="margin:16px 0 4px;font-weight:700">' + inr(i.amount) + '</div><div class="hint" style="margin-bottom:14px">Registration fee, set by HostelOS. Paid securely through Cashfree.</div>' +
+      '<button class="btn primary block" id="onb-pay">Pay ' + inr(i.amount) + '</button>' +
+      '<p class="hint" style="margin-top:10px">Your registration is confirmed only after the bank confirms the payment.</p>');
+  }
+
+  function startPay() {
+    st.status = 'LOADING'; render();
+    api('pay', { type: TYPE }).then(function (o) {
+      if (o.already_paid || o.not_required) { st.status = 'PAID'; return load(); }
+      orderId = o.order_id; st.amount = o.amount;
+      try { history.replaceState(null, '', location.pathname + '?onb=' + encodeURIComponent(ONB) + '&t=' + encodeURIComponent(TOKEN) + '&order_id=' + encodeURIComponent(orderId) + (TYPE === 'renewal' ? '&type=renewal' : '')); } catch (e) { /* ignore */ }
+      return fetch('/api/public?sub=pay_session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payment_session_id: o.payment_session_id, channel: 'intent' }) })
+        .then(function (r) { return r.json().catch(function () { return null; }); }).catch(function () { return null; })
+        .then(function (s) {
+          st.upi = (s && s.data && s.data.data && s.data.data.payload) || null;
+          st.status = 'CHECKOUT'; render(); poll();
+          if (!st.upi && o.checkout_url) location.assign(o.checkout_url);
+        });
+    }).catch(function (e) { st.status = 'FAILED'; st.msg = e.message; render(); });
+  }
+  // Ask the server (which asks the gateway). Back-off: 3 s, then slower, stop after ~5 minutes.
+  function poll() { clearTimeout(st.timer); if (st.polls > 40) return; st.timer = setTimeout(function () { check(false); }, Math.min(15000, 3000 + st.polls * 500)); }
+  function check(manual) {
+    if (!orderId) return;
+    st.polls++;
+    api('verify', { order_id: orderId }).then(function (r) {
+      if (r.status === 'paid') { st.status = 'PAID'; clearTimeout(st.timer); return load(); }
+      if (r.status === 'duplicate') { st.status = 'PAID'; return load(); }
+      if (['failed', 'cancelled', 'expired'].indexOf(r.status) >= 0) { st.status = 'FAILED'; st.msg = 'The payment was ' + r.status + '. No money was taken for this attempt.'; return render(); }
+      var m = document.getElementById('onb-msg'); if (m && manual) m.textContent = 'Not confirmed by the bank yet. If money was debited it is confirmed automatically, usually within minutes.';
+      poll();
+    }).catch(function () { poll(); });
+  }
+  function load() {
+    return api('status').then(function (i) {
+      st.info = i; st.amount = st.amount || i.amount;
+      if (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived')) st.status = 'PAID';
+      else if (orderId && st.status !== 'FAILED') { st.status = 'CHECKOUT'; poll(); }
+      else if (st.status === 'LOADING') st.status = 'READY';
+      render();
+    }).catch(function (e) { st.status = 'ERROR'; st.msg = e.message; render(); });
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && orderId && st.status === 'CHECKOUT') { st.polls = Math.min(st.polls, 30); check(false); } });
+  load();
+})();

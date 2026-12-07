@@ -4,6 +4,7 @@
   'use strict';
 
   var q = new URLSearchParams(location.search);
+  if (q.get('onb')) return;   // onboarding fee: js/onboard-pay.js runs this page
   var orderIdParam = q.get('order_id') || '';
   var invIdParam = q.get('inv_id') || '';
   var hostelIdParam = q.get('hostel_id') || '';
@@ -480,10 +481,10 @@
         if (!/^image\//.test(file.type) || file.size > 15 * 1024 * 1024) { reject(new Error(T.badShot)); return; }
         var img = new Image(), url = URL.createObjectURL(file);
         img.onload = function () {
-          var s = Math.min(1, 900 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+          var s = Math.min(1, 800 / Math.max(img.width, img.height)), c = document.createElement('canvas');
           c.width = Math.max(1, Math.round(img.width * s)); c.height = Math.max(1, Math.round(img.height * s));
           c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
-          resolve(c.toDataURL('image/jpeg', 0.6));
+          resolve(c.toDataURL('image/jpeg', 0.5));
         };
         img.onerror = function () { URL.revokeObjectURL(url); reject(new Error(T.badShot)); };
         img.src = url;

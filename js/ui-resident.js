@@ -55,6 +55,7 @@ PAGES['r-home'] = {
           { icon: 'broom', v: task ? esc(task.date === today() ? t('Today') : fmtShort(task.date)) : '-', l: 'Next cleaning' },
         ],
       })}
+      ${typeof onbResidentBanner === 'function' ? onbResidentBanner(r) : ''}
       ${paidTill}
       ${payRow}
       ${quick}
@@ -406,7 +407,7 @@ A.rclaim = (el, ev, amount, kind0) => {
       };
       if (!(v.proof && v.proof[0])) return t('Add the payment screenshot');
       // the screenshot is shrunk before it is stored, so a month of payments never fills the storage
-      compressImage(v.proof[0], 1000, 0.6).then(f => { const reader = new FileReader(); reader.onload = ev => saveIt(ev.target.result); reader.readAsDataURL(f); });
+      compressImage(v.proof[0], 800, 0.5).then(f => { const reader = new FileReader(); reader.onload = ev => saveIt(ev.target.result); reader.readAsDataURL(f); });
       return false;
     },
   });
