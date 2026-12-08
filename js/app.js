@@ -51,7 +51,7 @@ function homeFor() {
 function navGroups() {
   const c = ctx();
   if (c.role === 'super' && !c.hostelId) return [['', [['admin', 'Clients & hostels', 'building'], ['admin-users', 'All users', 'users'], ['admin-usage', 'Usage & health', 'chart']]],
-    ['Verification', [['admin-pv', 'Verification overview', 'shield'], ['admin-pvw', 'PV workspace', 'file'], ['admin-agents', 'Verification agents', 'badge'], ['admin-onb', 'Onboarding & fees', 'rupee']]],
+    ['Verification', [['admin-pv', 'Verification overview', 'shield'], ['admin-pvw', 'PV workspace', 'file'], ['admin-agents', 'Verification agents', 'badge'], ['admin-onb', 'Police verification fee', 'rupee']]],
     ['Sales', [['admin-inq', 'Inquiries & leads', 'chat']]]];
   if (c.role === 'agent') return [['', [['agent', 'My verifications', 'shield'], ['me', 'Profile', 'user']]]];
   if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-docs', 'Documents', 'file'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry')).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];

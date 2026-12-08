@@ -52,8 +52,8 @@ const PV_REF_RE = /^[A-Z0-9][A-Z0-9 /._-]{3,39}$/;
 const pvRefNorm = v => { const r = String(v || '').trim().replace(/\s+/g, ' ').toUpperCase(); return PV_REF_RE.test(r) && r.replace(/[^A-Z0-9]/g, '').length >= 4 ? r : null; };
 // Is central onboarding with police verification on for the open PG? Asked once per PG (owner screens).
 function wfOnbPrefetch() {
-  const h = ctx().hostelId; if (!h || !isAdmin() || wf.onbFor === h) return;
-  wf.onbFor = h; wf.onbOn = undefined;
+  const h = ctx().hostelId; if (!h || !isAdmin() || (wf.onbFor === h && Date.now() - (wf.onbAt || 0) < 60e3)) return;
+  wf.onbFor = h; wf.onbAt = Date.now();
   WF.call('onb_settings_get').then(rows => { const r = rows.find(x => x.hostel_id === h) || rows.find(x => !x.hostel_id); wf.onbOn = !!(r && r.enabled && r.pv_required !== false); wf.onbFee = r && r.enabled && r.fee_enabled ? Number(r.amount) : 0; }).catch(() => { wf.onbOn = false; wf.onbFee = 0; });
 }
 const wfOnbOn = () => { wfOnbPrefetch(); return wf.onbOn === true; };
@@ -92,18 +92,20 @@ function pvCheckInFields() {
   ];
 }
 // The form for the server from what the owner typed, or an error to show.
-function pvCheckInForm(v) {
+function pvCheckInForm(v, loose) {
   const rel = v.guardianRel || 'father', father = rel === 'father' ? v.guardian : String(v.fatherName || '').trim();
+  if (!loose) {
   if (!father) return t("Enter the resident's father's name");
   if (!v.gender) return t('Choose the gender');
   if (!v.dob || v.dob > today() || v.dob < '1900-01-01') return t('Enter a valid date of birth');
   if (!String(v.policeStation || '').trim()) return t('Enter the area police station of the permanent address');
   if (!String(v.district || '').trim()) return t('Enter the district');
   if (!v.pstate) return t('Choose the state');
+  }
   const h = Store.hostel() || {};
   return {
     name: v.name, father_name: father, gender: v.gender, dob: v.dob, mobile: phone10(v.phone), email: v.email, occupation: v.college,
-    permanent_address: v.address, police_station: String(v.policeStation).trim(), district: String(v.district).trim(), state: v.pstate,
+    permanent_address: v.address, police_station: String(v.policeStation || '').trim(), district: String(v.district || '').trim(), state: v.pstate || '',
     current_address: [h.name, h.address, h.city].filter(Boolean).join(', '), id_type: 'aadhaar', id_ref: String(v.idNo || '').replace(/\D/g, ''),
     guardian_name: v.guardian, guardian_relation: rel, emergency_name: v.guardian, emergency_relation: rel, emergency_phone: phone10(v.guardianPhone), stay_from: v.checkIn,
   };
@@ -118,7 +120,7 @@ async function wfWhenSaved(fn) {
 }
 async function onbAfterCheckIn(resId, { form, prior, phone }) {
   const hostel_id = ctx().hostelId;
-  try { await wfWhenSaved(() => WF.call('onb_checkin_form', { hostel_id, res_id: resId, form })); }
+  try { await wfWhenSaved(() => WF.call('onb_checkin_form', { hostel_id, res_id: resId, form, prior: !!prior })); }
   catch (e) { if (e.status !== 409) toast(t('Resident saved, but the police verification form was not: {m}', { m: e.message }), 'bad'); }
   if (prior) return onbPriorAfterCheckIn(resId, prior.ref, prior.prep);
   if (wf.onbFee) return onbShowPayQr(resId, phone);
@@ -214,7 +216,9 @@ function pvList(page, role, title, after = '') {
     ...(role === 'agent' ? [] : [{ h: 'Payment', f: r => nw(payBadge(r.payment_status) || '—') }]),
     { h: 'PV status', f: r => '<span style="white-space:nowrap">' + pvBadge(r.status) + '</span>' + (r.outsourced && role === 'super' ? ` <span class="badge acc" style="white-space:nowrap">${esc(t('Outsourced'))}</span>` : '') },
     { h: 'Updated', f: r => nw(r.updated_at ? ago(r.updated_at) : '—') },
-    { h: '', acts: true, f: r => btn('Open', 'go', `data-to="${page}/${r.id}"`, 'sm', 'eye') },
+    { h: '', acts: true, f: r => role === 'owner'
+      ? (r.status === 'approved' ? btn('Preview', 'pvcert', `data-id="${r.id}"`, 'sm primary', 'eye') : badge('Pending', 'warn')) + btn('', 'go', `data-to="${page}/${r.id}" aria-label="${esc(t('Details'))}"`, 'sm ghost', 'chev')
+      : btn('Open', 'go', `data-to="${page}/${r.id}"`, 'sm', 'eye') },
   ];
   const pager = d.total > 50 ? `<div class="row" style="justify-content:center;gap:10px;margin-top:12px">${params.offset > 0 ? btn('Previous', 'flt', `data-key="${page}o" data-v="${Math.max(0, params.offset - 50)}"`, 'sm') : ''}<span class="muted sm">${params.offset + 1}–${Math.min(d.total, params.offset + 50)} / ${d.total}</span>${params.offset + 50 < d.total ? btn('Next', 'flt', `data-key="${page}o" data-v="${params.offset + 50}"`, 'sm') : ''}</div>` : '';
   const selN = [...wf.sel.keys()].length;
@@ -274,7 +278,8 @@ function pvDetail(page, id, back) {
     const cur = list[0], st = cur ? cur.status : 'missing';
     const tone = { accepted: 'ok', submitted: 'info', rejected: 'bad', missing: ty.mandatory ? 'warn' : '' }[st];
     const label = { accepted: 'Accepted', submitted: 'Submitted', rejected: 'Rejected', missing: 'Missing' }[st];
-    const upOk = scope === 'owner' ? ['owner', 'super', 'agent'].includes(role) : scope === 'official' ? team : canUp;
+    // the owner only views: every paper is uploaded by the resident or the HostelOS team
+    const upOk = scope === 'owner' || scope === 'official' ? team : canUp;
     const acts = [
       cur ? btn('', 'pvdocview', `data-doc="${cur.id}" data-l="${esc(ty.label)}" aria-label="${esc(t('View'))}"`, 'sm', 'eye') : '',
       cur ? btn('', 'pvdocdl', `data-doc="${cur.id}" aria-label="${esc(t('Download'))}"`, 'sm', 'download') : '',
@@ -582,31 +587,33 @@ A.agentassign = el => {
 
 /* ===================================================================== super admin: onboarding & fees */
 PAGES['admin-onb'] = {
-  title: 'Onboarding & fees', ...wfSuper,
+  title: 'Police verification fee', ...wfSuper,
   render() {
     const tab = curTab('onbt', 'settings');
-    const tabs = seg('onbt', [['settings', 'Fee settings'], ['payments', 'Payments'], ['checklist', 'Document checklist']], 'settings');
+    const tabs = seg('onbt', [['settings', 'Settings'], ['payments', 'Payments'], ['checklist', 'Document checklist']], 'settings');
     if (tab === 'settings') {
       const s = wfGet('onbset', 'x', () => WF.call('onb_settings_get'));
-      if (s.error) return wfErr('Onboarding & fees', s.error);
-      if (!s.data) return wfWait('Onboarding & fees');
+      if (s.error) return wfErr('Police verification fee', s.error);
+      if (!s.data) return wfWait('Police verification fee');
       const g = s.data.find(x => !x.hostel_id) || {}, over = s.data.filter(x => x.hostel_id), HN = new Map(Store.hostels.map(h => [h.id, h.name]));
-      const line = r => [r.enabled ? t('Central onboarding ON') : t('Central onboarding OFF'), r.fee_enabled ? `${inr(r.amount)} ${t(r.frequency === 'annual' ? 'per year' : 'one-time')}` : t('No fee'), r.frequency === 'annual' ? (r.renewal_enabled ? t('Renewal on · {a}', { a: inr(r.renewal_amount || r.amount) }) : t('Renewal off')) : '', r.pv_required ? t('PV form + documents required') : t('PV not required')].filter(Boolean).join(' · ');
-      return `${head('Onboarding & fees')}${tabs}
-        ${!g.enabled ? `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Central onboarding is OFF: new residents are admitted the old way (no fee, no central PV). Switch it on below when you are ready.'))}</div>` : ''}
-        ${group('Platform default', li({ icon: 'rupee', ic: g.enabled ? 'ok' : 'warn', t: t('All PGs'), d: line(g), act: 'onbedit', attrs: 'data-h=""' }), t('Applies to every PG without its own rule. The fee is never typed by the owner or the resident.'))}
-        ${group('PG-specific rules', over.map(r => li({ icon: 'building', ic: 'mute', t: HN.get(r.hostel_id) || r.hostel_id, d: line(r), act: 'onbedit', attrs: `data-h="${r.hostel_id}"` })).join('') || `<div class="li noic"><span class="body muted">${esc(t('None — every PG follows the default.'))}</span></div>`)}
-        <div style="margin-top:10px">${btn('Add a PG-specific rule', 'onbedit', 'data-h="new"', 'sm', 'plus')}</div>`;
+      // one setting, one meaning: police verification by HostelOS for new residents, and what it costs
+      const line = r => !r.enabled ? t('OFF — new residents are checked in without a fee')
+        : !r.fee_enabled ? t('ON · no fee') : `${t('ON')} · ${inr(r.amount)} ${t(r.frequency === 'annual' ? 'every year' : 'one-time')}`;
+      return `${head('Police verification fee')}${tabs}
+        ${!g.enabled ? `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Police verification by HostelOS is OFF for new residents.'))}</div>` : !g.fee_enabled ? `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Police verification is ON but no fee is charged. Open "All PGs" to set the fee.'))}</div>` : ''}
+        ${group('All PGs', li({ icon: 'shield', ic: g.enabled ? 'ok' : 'warn', t: t('Police verification fee'), d: line(g), act: 'onbedit', attrs: 'data-h=""' }), t('New residents (QR and owner check-in) pay this fee by QR; residents whose verification is already done upload their certificate instead and pay nothing.'))}
+        ${group('Different fee for a PG', over.map(r => li({ icon: 'building', ic: 'mute', t: HN.get(r.hostel_id) || r.hostel_id, d: line(r), act: 'onbedit', attrs: `data-h="${r.hostel_id}"` })).join('') || `<div class="li noic"><span class="body muted">${esc(t('None — every PG uses the fee above.'))}</span></div>`)}
+        <div style="margin-top:10px">${btn('Set a different fee for one PG', 'onbedit', 'data-h="new"', 'sm', 'plus')}</div>`;
     }
-    if (tab === 'checklist') { setTimeout(() => { if (curTab('onbt') === 'checklist' && !$('#modalRoot').innerHTML) A.pvtypes(); }, 0); return `${head('Onboarding & fees')}${tabs}<div class="card">${empty('Document checklist', 'Which papers residents and owners must give, mandatory or optional.', btn('Open checklist', 'pvtypes', '', 'primary'))}</div>`; }
+    if (tab === 'checklist') { setTimeout(() => { if (curTab('onbt') === 'checklist' && !$('#modalRoot').innerHTML) A.pvtypes(); }, 0); return `${head('Police verification fee')}${tabs}<div class="card">${empty('Document checklist', 'Which papers residents and owners must give, mandatory or optional.', btn('Open checklist', 'pvtypes', '', 'primary'))}</div>`; }
     const F = k => curFlt('op' + k, '');
     const p = { status: F('s'), type: F('t'), hostel_id: F('h'), email: F('e'), from: F('from'), to: F('to'), q: ui.q.opq || '', limit: 100 };
     const s = wfGet('onbpay', JSON.stringify(p), () => WF.call('onb_payments', p));
-    if (s.error) return wfErr('Onboarding & fees', s.error);
-    if (!s.data) return wfWait('Onboarding & fees');
+    if (s.error) return wfErr('Police verification fee', s.error);
+    if (!s.data) return wfWait('Police verification fee');
     const sm = s.data.summary || {};
     const sel = (key, label, opts, cur) => `<select class="hsel" data-flt="op${key}" aria-label="${esc(t(label))}"><option value="">${esc(t(label))}</option>${opts.map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(t(l))}</option>`).join('')}</select>`;
-    return `${head('Onboarding & fees', '', btn('Check pending with gateway', 'onbrecon', '', 'sm', 'sync'))}${tabs}
+    return `${head('Police verification fee', '', btn('Check pending with gateway', 'onbrecon', '', 'sm', 'sync'))}${tabs}
       <div class="mini-kpis"><div><b>${sm.paid || 0}</b><span>${esc(t('Paid'))}</span></div><div><b>${inr(sm.paid_amount || 0)}</b><span>${esc(t('Collected'))}</span></div><div><b>${sm.pending || 0}</b><span>${esc(t('Waiting'))}</span></div><div class="bad"><b>${sm.duplicate || 0}</b><span>${esc(t('Duplicates to refund'))}</span></div><div><b>${sm.failed || 0}</b><span>${esc(t('Failed'))}</span></div><div class="bad"><b>${sm.email_failed || 0}</b><span>${esc(t('E-mails failed'))}</span></div></div>
       <div class="tool">${sel('s', 'Any status', Object.keys(PAYC).filter(k => !['waived', 'not_required'].includes(k)).map(k => [k, PAYC[k][0]]), p.status)}${sel('t', 'Any type', [['onboarding', 'Onboarding'], ['renewal', 'Renewal']], p.type)}${sel('h', 'All PGs', Store.hostels.map(h => [h.id, h.name]), p.hostel_id)}${sel('e', 'Any e-mail', [['failed', 'E-mail failed']], p.email)}
         <input type="date" class="hsel" data-flt="opfrom" value="${esc(p.from)}" aria-label="${esc(t('From'))}"><input type="date" class="hsel" data-flt="opto" value="${esc(p.to)}" aria-label="${esc(t('To'))}">${searchBox('opq', 'Order, transaction or resident id')}</div>
@@ -626,24 +633,23 @@ A.onbedit = el => {
   const isNew = el.dataset.h === 'new', hid = isNew ? '' : el.dataset.h;
   const cur = rows.find(r => (r.hostel_id || '') === hid) || rows.find(r => !r.hostel_id) || { enabled: false, fee_enabled: true, amount: 150, frequency: 'one_time', renewal_enabled: false, pv_required: true, pv_retention_days: 180, renewal_grace_days: 15 };
   formModal({
-    title: isNew ? 'PG-specific rule' : hid ? ((Store.hostels.find(h => h.id === hid) || {}).name || 'PG rule') : 'Platform default', submit: 'Save',
+    title: isNew ? 'Different fee for one PG' : hid ? ((Store.hostels.find(h => h.id === hid) || {}).name || 'PG fee') : 'Police verification fee · All PGs', submit: 'Save',
+    note: t('When ON, every new resident (QR or owner check-in) pays this fee by QR before admission. A resident whose police verification is already done gives the reference ID and certificate instead, with no fee.'),
     fields: [
       ...(isNew ? [{ name: 'hostel', label: 'PG', type: 'select', required: true, placeholder: 'Choose a PG…', options: Store.hostels.filter(h => !rows.some(r => r.hostel_id === h.id)).map(h => ({ v: h.id, l: h.name })) }] : []),
-      { name: 'enabled', label: 'Central onboarding (fee + police verification before admission)', type: 'checkbox', value: !!cur.enabled, full: true },
-      { name: 'fee_enabled', label: 'Charge an onboarding fee', type: 'checkbox', value: cur.fee_enabled !== false },
-      { name: 'amount', label: 'Fee (₹)', type: 'number', min: 1, step: 0.01, value: cur.amount, required: true },
-      { name: 'frequency', label: 'Frequency', type: 'select', value: cur.frequency, options: [{ v: 'one_time', l: 'One-time' }, { v: 'annual', l: 'Annual' }] },
-      { name: 'renewal_enabled', label: 'Annual renewal', type: 'checkbox', value: !!cur.renewal_enabled, info: t('Off by default. Only used with the Annual frequency.') },
+      { name: 'enabled', label: 'Police verification by HostelOS for new residents', type: 'checkbox', value: !!cur.enabled, full: true },
+      { name: 'amount', label: 'Police verification fee (₹)', type: 'number', min: 1, step: 0.01, value: cur.amount, required: true },
+      { name: 'frequency', label: 'Fee is paid', type: 'select', value: cur.frequency, options: [{ v: 'one_time', l: 'Once' }, { v: 'annual', l: 'Every year' }] },
+      { name: 'renewal_enabled', label: 'Collect the yearly renewal', type: 'checkbox', value: !!cur.renewal_enabled },
       { name: 'renewal_amount', label: 'Renewal fee (₹, empty = same fee)', type: 'number', min: 1, step: 0.01, value: cur.renewal_amount == null ? '' : cur.renewal_amount },
-      { name: 'renewal_grace_days', label: 'Renewal grace days', type: 'number', min: 0, max: 365, value: cur.renewal_grace_days },
-      { name: 'pv_required', label: 'PV form and ID documents needed for admission', type: 'checkbox', value: cur.pv_required !== false, full: true },
-      { name: 'pv_retention_days', label: 'Keep PV papers after checkout (days)', type: 'number', min: 30, max: 3650, value: cur.pv_retention_days },
+      { name: 'renewal_grace_days', label: 'Days allowed to renew', type: 'number', min: 0, max: 365, value: cur.renewal_grace_days },
     ],
     onChange: (v, form) => { showField(form, 'renewal_enabled', v.frequency === 'annual'); showField(form, 'renewal_amount', v.frequency === 'annual' && v.renewal_enabled); showField(form, 'renewal_grace_days', v.frequency === 'annual' && v.renewal_enabled); },
     danger: hid ? { label: 'Remove PG rule', run: async () => { await WF.call('onb_settings_delete', { hostel_id: hid }); closeModal(); wfDrop('onbset'); render(); } } : null,
     onSubmit: async v => {
       if (!(v.amount >= 1)) return t('Enter the fee in rupees');
-      try { await WF.call('onb_settings_save', { hostel_id: isNew ? v.hostel : hid || null, ...v, renewal_amount: isNaN(v.renewal_amount) ? null : v.renewal_amount }); } catch (e) { return e.message; }
+      // the fee is always charged and the PV form + papers are always part of it (the old separate switches)
+      try { await WF.call('onb_settings_save', { hostel_id: isNew ? v.hostel : hid || null, ...v, fee_enabled: true, pv_required: true, pv_retention_days: cur.pv_retention_days || 180, renewal_amount: isNaN(v.renewal_amount) ? null : v.renewal_amount }); } catch (e) { return e.message; }
       wfDrop('onbset'); toast(t('Saved'), 'ok'); render();
     },
   });
@@ -734,14 +740,14 @@ PAGES['pv-dash'] = {
           { h: 'Steps', f: o => `<div class="row wrap" style="gap:4px">${stepBadge(o.registration_status === 'complete', o.res_id ? 'Bed given' : 'Needs a bed')}${stepBadge(['paid', 'waived', 'waived_prior_pv', 'not_required'].includes(o.payment_status), ({ paid: 'Fee paid', pending: 'Fee pending', waived_prior_pv: 'No fee: prior PV' })[o.payment_status] || 'No fee')}${stepBadge(o.pv_form_status !== 'pending', 'PV form')}${stepBadge(o.documents_status !== 'missing', 'Papers')}</div>` },
           { h: 'Admission', f: o => badge(o.admission_status === 'admitted' ? 'Admitted' : o.admission_status === 'cancelled' ? 'Cancelled' : 'Pending', o.admission_status === 'admitted' ? 'ok' : o.admission_status === 'cancelled' ? '' : 'warn') },
           { h: 'Started', f: o => fmtTs(o.created_at) },
-          { h: '', acts: true, f: o => (o.res_id && o.payment_status === 'pending' ? btn('Already police-verified', 'onbprior', `data-res="${esc(o.res_id)}" data-n="${esc(o.resident_name || '')}"`, 'sm', 'shield') : '') + (o.res_id && o.payment_status === 'pending' ? btn('Send pay link', 'onblink', `data-res="${esc(o.res_id)}" data-p="${esc(o.resident_phone || '')}"`, 'sm primary', 'wa') : '') + (o.res_id ? btn('', 'onbhist', `data-id="${o.id}" aria-label="${esc(t('History'))}"`, 'sm', 'clock') : '') },
+          { h: '', acts: true, f: o => (o.res_id && o.payment_status === 'pending' ? btn('Send pay link', 'onblink', `data-res="${esc(o.res_id)}" data-p="${esc(o.resident_phone || '')}"`, 'sm primary', 'wa') : '') + (o.res_id ? btn('', 'onbhist', `data-id="${o.id}" aria-label="${esc(t('History'))}"`, 'sm', 'clock') : '') },
         ], s.data, { key: 'onbl', emptyT: 'No onboarding yet', empty: 'New residents appear here once central onboarding is switched on for your PG.' })}`;
     }
     const s = wfGet('land', ctx().hostelId, () => WF.call('pv_owner_docs', { hostel_id: ctx().hostelId }));
     if (s.error) return wfErr('Verification & onboarding', s.error);
     if (!s.data) return wfWait('Verification & onboarding');
-    return `${head('Verification & onboarding')}${tabs}<div class="note">${esc(t('Your own papers as the landlord, given once for this PG and used for every resident\'s verification.'))}</div>
-      <div class="group">${s.data.types.map(ty => { const cur = s.data.documents.find(x => x.doc_type === ty.code); return li({ icon: 'file', ic: cur ? (cur.status === 'rejected' ? 'bad' : 'ok') : 'warn', t: `${t(ty.label)}${ty.mandatory ? ' *' : ''}`, d: cur ? `${t(cur.status === 'rejected' ? 'Rejected' : cur.status === 'accepted' ? 'Accepted' : 'Submitted')} · ${dt(cur.created_at)}${cur.remarks ? ' · ' + cur.remarks : ''}` : t('Missing'), end: `${cur ? btn('', 'pvdocview', `data-doc="${cur.id}" data-l="${esc(ty.label)}" aria-label="${esc(t('View'))}"`, 'sm', 'eye') : ''}${btn(cur ? 'Replace' : 'Upload', 'pvdocup', `data-h="${ctx().hostelId}" data-type="${ty.code}" data-accept="${esc(ty.accept)}"`, 'sm primary', 'upload')}`, chev: false }); }).join('')}</div>`;
+    return `${head('Verification & onboarding')}${tabs}<div class="note">${esc(t('Your landlord papers for this PG. The HostelOS verification team collects and uploads them; you can preview them here.'))}</div>
+      <div class="group">${s.data.types.map(ty => { const cur = s.data.documents.find(x => x.doc_type === ty.code); return li({ icon: 'file', ic: cur ? (cur.status === 'rejected' ? 'bad' : 'ok') : 'warn', t: `${t(ty.label)}${ty.mandatory ? ' *' : ''}`, d: cur ? `${t(cur.status === 'rejected' ? 'Rejected' : cur.status === 'accepted' ? 'Accepted' : 'Submitted')} · ${dt(cur.created_at)}${cur.remarks ? ' · ' + cur.remarks : ''}` : t('Missing'), end: cur ? btn('Preview', 'pvdocview', `data-doc="${cur.id}" data-l="${esc(ty.label)}"`, 'sm', 'eye') : badge('Pending', 'warn'), chev: false }); }).join('')}</div>`;
   },
 };
 A.onbprior = el => formModal({
@@ -964,7 +970,7 @@ const DemoWF = {
           need(['owner', 'super'].includes(role));
           const o = this.ensure(b.hostel_id, b.res_id), v = db.vers.find(x => x.onboarding_id === o.id);
           if (v.form_submitted_at) throw Object.assign(new AppError('The police verification form is already submitted'), { status: 409 });
-          for (const k of ['name', 'father_name', 'gender', 'dob', 'permanent_address', 'police_station', 'district', 'state']) if (!b.form[k]) throw new AppError('Fill in: ' + k.replace(/_/g, ' '));
+          if (!b.prior) for (const k of ['name', 'father_name', 'gender', 'dob', 'permanent_address', 'police_station', 'district', 'state']) if (!b.form[k]) throw new AppError('Fill in: ' + k.replace(/_/g, ' '));
           Object.assign(v, { form: { ...b.form }, form_submitted_at: nowIso(), status: 'documents_pending', updated_at: nowIso() });
           o.pv_form_status = 'submitted'; this.log(v, 'form_submitted');
           return { ok: true, verification_id: v.id };

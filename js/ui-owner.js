@@ -757,14 +757,15 @@ A.checkin = (el, opts = {}) => {
       { type: 'section', label: 'Documents' },
       ...req.map((d, i) => ({ name: 'doc' + i, label: d, type: 'file', accept: 'image/jpeg,image/png,image/webp', required: true })),
       { type: 'html', html: docsNote() },
-      // central onboarding: a resident whose police verification is already done pays no fee, but must give the reference + certificate
-      ...(typeof wfOnbOn === 'function' && wfOnbOn() ? [
+      // Police verification status at check-in: already done (reference ID + certificate, no fee) or not yet.
+      // Shown whenever police verification is on for this PG, with or without the HostelOS fee.
+      ...((typeof wfOnbOn === 'function' && wfOnbOn()) || pvOn() ? [
         { type: 'section', label: 'Police verification' },
-        { name: 'pvPrior', label: 'Police verification already done?', type: 'checkbox', value: false, full: true, info: t('Yes: no onboarding fee. Enter the previous reference ID and upload the certificate (photo or PDF, max 3 MB). The HostelOS team checks it before approving.') },
+        { name: 'pvPrior', label: 'Police verification already done?', type: 'checkbox', value: false, full: true, info: t('Yes: enter the reference ID and upload the certificate (photo or PDF, max 3 MB); no fee. No: verification is done for this resident.') },
         { name: 'pvRef', label: 'Previous PV reference ID', maxlength: 40, plain: true, hidden: true },
         { name: 'pvCert', label: 'Police verification certificate (photo or PDF)', type: 'file', accept: CERT_ACCEPT, hidden: true },
         // the fee the super admin set for this PG (never typed here)
-        ...(wf.onbFee ? [{ type: 'html', key: 'feeNote', html: `<div class="note">${ico('shield', 'sm')} ${esc(t('Police verification fee'))}: <b>${inr(wf.onbFee)}</b></div>` }] : []),
+        ...(typeof wfOnbOn === 'function' && wfOnbOn() && wf.onbFee ? [{ type: 'html', key: 'feeNote', html: `<div class="note">${ico('shield', 'sm')} ${esc(t('Police verification fee'))}: <b>${inr(wf.onbFee)}</b></div>` }] : []),
       ] : []),
       { type: 'section', label: 'App login' },
       { name: 'login', label: 'Create app login for resident', type: 'checkbox', value: true, hint: t('User ID = mobile.hostel, password = mobile number. They can change it later.') },
@@ -773,7 +774,10 @@ A.checkin = (el, opts = {}) => {
       // Previous entry: switches on for a past check-in date (the owner can still change it), then draws the old-bills table
       prevEntryOnChange(v, form, changed, 'checkIn');
       if ('pvPrior' in v) { showField(form, 'pvRef', !!v.pvPrior); showField(form, 'pvCert', !!v.pvPrior); showField(form, 'feeNote', !v.pvPrior); }
-      if ('fatherName' in v) showField(form, 'fatherName', v.guardianRel !== 'father');
+      // already verified: the detailed police form is not needed
+      for (const k of ['gender', 'dob', 'policeStation', 'district', 'pstate']) if (k in v) showField(form, k, !v.pvPrior);
+      $$('.sec-d', form).forEach(el => { if (/police verification details/i.test(el.textContent)) el.hidden = !!v.pvPrior; });
+      if ('fatherName' in v) showField(form, 'fatherName', v.guardianRel !== 'father' && !v.pvPrior);
       if (changed === 'meterNow' || changed === 'meterNowReset' || changed === 'bed') meterGuard(form, v, 'meterNow', String(v.bed || '').split('|')[0], true);
       if (changed === 'bed') { const rm = roomById(String(v.bed).split('|')[0]); if (rm) { const br = bedRent(rm, String(v.bed).split('|')[1]); setField(form, 'rent', br); setField(form, 'deposit', depositFor(br, rm)); setMeterHint(form, 'meterNow', rm.id); } }
     },
@@ -796,7 +800,7 @@ A.checkin = (el, opts = {}) => {
       if (aad.length !== 12) return t('Aadhaar number must be exactly 12 digits');
       // the police verification form (central onboarding), checked before anything is saved
       let pvForm = null;
-      if ('policeStation' in v) { pvForm = pvCheckInForm(v); if (typeof pvForm === 'string') return pvForm; }
+      if ('policeStation' in v) { pvForm = pvCheckInForm(v, !!v.pvPrior); if (typeof pvForm === 'string') return pvForm; }
       // already police-verified: both the reference ID and a real image / PDF certificate, checked before anything is saved
       let prior = null;
       if (v.pvPrior) {
@@ -838,6 +842,14 @@ A.checkin = (el, opts = {}) => {
       if (files.length) uploadDocs('res', r.id, files);
       Store.patch(r.id, { guardianRelation: v.guardianRel || '', ...(pvForm ? { gender: pvForm.gender, dob: pvForm.dob, policeStation: pvForm.police_station, district: pvForm.district, state: pvForm.state, fatherName: pvForm.father_name } : {}) });
       if (pvForm && typeof onbAfterCheckIn === 'function') onbAfterCheckIn(r.id, { form: pvForm, prior, phone: phone10(v.phone) });
+      // police verification without the HostelOS onboarding: "already done" is recorded on the resident with its certificate
+      else if (prior && pvOn()) {
+        const pvDone = { status: 'verified', refNo: prior.ref, state: S().police.state || '', changedOn: today(), notes: t('Already verified before check-in'), updatedAt: nowIso() };
+        Store.patch(r.id, { pv: pvDone });
+        if (CLOUD && /^image\//.test(prior.prep.mime)) Files.upload(prior.prep.blob, 'res', r.id, 'Police Verification Certificate')
+          .then(doc => { const cur = resById(r.id); Store.patch(r.id, { pv: { ...((cur && cur.pv) || pvDone), certificatePath: doc.path }, docs: [...((cur && cur.docs) || []), doc] }); })
+          .catch(e => toast(t('Certificate not uploaded: {m}', { m: e.message }), 'bad'));
+      }
       if (typeof checkAndAutoSendAgreement === 'function') {
         try { checkAndAutoSendAgreement(r.id); } catch (e) { /* ignore */ }
       }
@@ -921,14 +933,20 @@ function pvCard(r) {
     }));
   }
   for (const d of docs) rows.push(li({ icon: 'file', ic: 'ok', t: d.type, d: fmtTs(d.ts), end: docOpen(d) }));
-  const actions = isAdmin() ? `<div class="row wrap" style="gap:8px">
+  // HostelOS does the verification: the owner previews the certificate once it is done, otherwise sees "Pending"
+  if (pv.verificationId) {
+    rows.push(li({ icon: 'file', ic: pv.central === 'approved' ? 'ok' : 'warn', t: t('Police verification certificate'), d: pv.requestNo || '',
+      end: pv.central === 'approved' || pv.priorVerified ? `<button type="button" class="btn sm ok" data-act="pvcert" data-id="${esc(pv.verificationId)}">${ico('eye', 'sm')} ${esc(t('Preview'))}</button>` : badge('Pending', 'warn'), chev: false }));
+  } else if (!pv.certificatePath && pv.status !== 'verified') rows.push(li({ icon: 'file', ic: 'warn', t: t('Police verification certificate'), end: badge('Pending', 'warn'), chev: false }));
+  // only the platform admin changes or uploads anything here
+  const actions = isSuper() && !pv.verificationId ? `<div class="row wrap" style="gap:8px">
       ${portal ? btn('Fill police form', 'pvopen', `data-id="${r.id}"`, 'primary sm', 'globe') : ''}
       ${btn('Copy details', 'pvcopy', `data-id="${r.id}"`, 'sm', 'copy')}
       ${btn('Update status', 'pvstatus', `data-id="${r.id}"`, 'sm', 'check')}
       ${btn('Upload paper', 'pvupload', `data-id="${r.id}"`, 'sm', 'upload')}
     </div>` : '';
   return group('Police verification', rows.join(''),
-    `${actions}${portal ? '' : `<div class="hint" style="margin-top:8px">${esc(t('No portal link set for your state yet — Settings → Police verification.'))}</div>`}`);
+    `${actions}${portal || !isSuper() ? '' : `<div class="hint" style="margin-top:8px">${esc(t('No portal link set for your state yet — Settings → Police verification.'))}</div>`}`);
 }
 
 // Opening the portal copies the resident's details first, so the owner only pastes. When they

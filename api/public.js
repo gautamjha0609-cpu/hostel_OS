@@ -276,7 +276,7 @@ async function join(req, res) {
       await checkStoredFile(cp, mime);
       prior = { ref, path: cp };
     }
-    const pvForm = onb.on && onb.pv ? cleanForm({ id_type: 'aadhaar', id_ref: str(e.idNo, 40), guardian_name: str(e.guardian, 80), guardian_relation: str(e.guardianRelation, 20) || undefined, emergency_phone: cleanPhone(e.guardianPhone) || '', ...(e.pvForm || {}), name, mobile: phone, email: e.email, permanent_address: e.address }, true) : null;
+    const pvForm = onb.on && onb.pv ? cleanForm({ id_type: 'aadhaar', id_ref: str(e.idNo, 40), guardian_name: str(e.guardian, 80), guardian_relation: str(e.guardianRelation, 20) || undefined, emergency_phone: cleanPhone(e.guardianPhone) || '', ...(e.pvForm || {}), name, mobile: phone, email: e.email, permanent_address: e.address }, !prior) : null;
     const data = {
       status: 'pending', name, phone,
       guardian: str(e.guardian, 80), guardianPhone: guardianPhone || '', guardianRelation: str(e.guardianRelation, 20),

@@ -344,6 +344,9 @@ function verificationActions({ makeUser }) {
     }
     if (t.party === 'official' && !['super', 'agent'].includes(role)) throw new HttpError(403, 'Only the verification team uploads police papers');
     if (t.party === 'owner' && role === 'resident') throw new HttpError(403, 'Owner papers are uploaded by the owner');
+    // police verification is done by the HostelOS team: an owner only views papers (the one exception is the
+    // certificate of an earlier verification, given at the owner's own check-in)
+    if (role === 'owner' && t.code !== 'prior_certificate') throw new HttpError(403, 'Police verification papers are uploaded by the HostelOS verification team. Owners can view them.');
     if (v && v.status === 'approved' && !['super', 'agent'].includes(role)) throw new HttpError(400, 'This verification is already approved');
     const path = `${hostelId}/pv/${v ? v.id : 'owner'}/${t.code}-${crypto.randomBytes(6).toString('hex')}.${MIME[mime]}`;
     const out = await sb(`/storage/v1/object/upload/sign/docs/${path}`, { method: 'POST', body: {} });
@@ -648,7 +651,8 @@ function verificationActions({ makeUser }) {
     const { role, v } = await onbTarget(b, me);
     if (!['owner', 'super'].includes(role)) throw new HttpError(403, 'Not allowed');
     if (v.form_submitted_at) throw new HttpError(409, 'The police verification form is already submitted');
-    const form = cleanForm(b.form, true);
+    // already police-verified: the team checks the certificate, so the detailed form is not required
+    const form = cleanForm(b.form, !b.prior);
     await rpc('pv_submit_form', { p_ver: v.id, p_form: form, p_actor: me.id, p_role: role, p_name: actorName(me), p_final: true });
     return { ok: true, verification_id: v.id };
   };

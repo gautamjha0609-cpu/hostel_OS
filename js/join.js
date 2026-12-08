@@ -229,13 +229,14 @@
         '<div class="full" id="j_priorbox" hidden><div class="fgrid">' + fld('j_priorref', F.priorRef + ' *', 'type="text" maxlength="40"') +
         '<div class="full"><label class="f" for="j_priorcert">' + esc(F.priorCert) + ' *</label><input id="j_priorcert" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"><div class="hint" style="margin-top:4px">' + esc(F.priorHint) + '</div></div>' +
         '<div class="full"><div class="note">' + esc(F.priorNoFee) + '</div></div></div></div>' : '') +
-      (ONB.on && ONB.pv ? sec(F.sec) + '<div class="full"><div class="hint">' + esc(F.hint) + '</div></div>' +
+      // the detailed form is only for a verification HostelOS does; "already done" sends the certificate instead
+      (ONB.on && ONB.pv ? '<div class="full" id="j_pvformbox"><div class="fgrid">' + sec(F.sec) + '<div class="full"><div class="hint">' + esc(F.hint) + '</div></div>' +
         '<div class="full" id="j_fatherw" hidden>' + fld('j_father', F.father + ' *', 'type="text" maxlength="80"') + '</div>' +
         selHtml('j_gender', G.gender, [['male', G.male], ['female', G.female], ['other', G.other]], true) +
         fld('j_dob', F.dob + ' *', 'type="date" required') +
         fld('j_ps', G.ps + ' *', 'type="text" maxlength="80" required') +
         fld('j_district', G.district + ' *', 'type="text" maxlength="60" required') +
-        selHtml('j_state', G.state, STATES.map(function (x) { return [x, x]; }), true) : '') +
+        selHtml('j_state', G.state, STATES.map(function (x) { return [x, x]; }), true) + '</div></div>' : '') +
       sec('') + fld('j_note', T.note, 'type="text" maxlength="240"') +
       (ONB.on && ONB.fee ? '<div class="note" id="j_feenote" style="margin-top:12px">' + esc(F.fee.replace('{a}', rupees(ONB.amount))) + '</div>' : '') +
       '</div><div class="note" style="margin-top:12px">' + esc(T.noRoom) + '</div>' +
@@ -301,6 +302,7 @@
         var yes = !!jf.querySelector('input[name=j_prior][value=yes]:checked');
         document.getElementById('j_priorbox').hidden = !yes;
         var fn = document.getElementById('j_feenote'); if (fn) fn.hidden = yes;
+        var pf = document.getElementById('j_pvformbox'); if (pf) pf.hidden = yes;
       });
     });
     var done = document.getElementById('j_pvdone');
@@ -348,8 +350,11 @@
         err.textContent = hi ? 'कृपया सही ईमेल पता भरें।' : 'Please enter a valid email address.';
         return;
       }
-      var pvForm = null;
-      if (ONB.on && ONB.pv) {
+      var pvForm = null, priorYes = !!(ONB.on && ONB.pv && jf.querySelector('input[name=j_prior][value=yes]:checked'));
+      if (ONB.on && ONB.pv && priorYes) {
+        // already verified: only what the registration already has (the team checks the certificate)
+        pvForm = { id_type: 'aadhaar', id_ref: val('j_idno').replace(/\D/g, ''), guardian_name: val('j_guardian'), guardian_relation: val('j_grel') || 'father', emergency_name: val('j_guardian'), emergency_phone: gphone || '' };
+      } else if (ONB.on && ONB.pv) {
         var rel = val('j_grel') || 'father';
         pvForm = { father_name: rel === 'father' ? val('j_guardian') : val('j_father'), gender: val('j_gender'), dob: val('j_dob'), police_station: val('j_ps'), district: val('j_district'), state: val('j_state'),
           id_type: 'aadhaar', id_ref: val('j_idno').replace(/\D/g, ''), guardian_name: val('j_guardian'), guardian_relation: rel, emergency_name: val('j_guardian'), emergency_relation: rel, emergency_phone: gphone || '' };
