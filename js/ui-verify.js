@@ -76,7 +76,7 @@ async function onbPriorSubmit(resId, ref, prep, hostelId = ctx().hostelId) {
  * The same police verification details the QR form asks for, asked once. The parent / guardian
  * is one person with a relation (father, mother, uncle ...): when it is the father, his name is
  * not asked a second time. */
-const GUARDIAN_RELATIONS = [['father', 'Father'], ['mother', 'Mother'], ['brother', 'Brother'], ['sister', 'Sister'], ['uncle', 'Uncle'], ['aunt', 'Aunt'], ['grandfather', 'Grandfather'], ['grandmother', 'Grandmother'], ['spouse', 'Husband / wife'], ['guardian', 'Local guardian'], ['other', 'Other']].map(([v, l]) => ({ v, l }));
+const GUARDIAN_RELATIONS = [['father', 'Father'], ['mother', 'Mother'], ['uncle', 'Uncle']].map(([v, l]) => ({ v, l }));
 const GENDER_OPTS = [{ v: 'male', l: 'Male' }, { v: 'female', l: 'Female' }, { v: 'other', l: 'Other' }];
 const pvStateOpts = () => (typeof PV_STATES !== 'undefined' ? PV_STATES : []).filter(x => x[0] !== 'OTHER').map(x => ({ v: x[1], l: x[1] }));
 function pvCheckInFields() {

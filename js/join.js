@@ -85,7 +85,7 @@
   var F = hi ? {
     sec: 'पुलिस वेरिफिकेशन फ़ॉर्म', hint: 'यह जानकारी पुलिस वेरिफिकेशन के लिए ज़रूरी है।', father: 'पिता का नाम', mother: 'माता का नाम', dob: 'जन्म तिथि',
     alt: 'दूसरा मोबाइल नंबर', prev: 'पिछला पता', idType: 'पहचान पत्र', emName: 'आपातकालीन संपर्क का नाम', emRel: 'रिश्ता', emPhone: 'आपातकालीन संपर्क मोबाइल',
-    fee: 'फ़ॉर्म भेजने के बाद ऑनबोर्डिंग फ़ीस {a} ऑनलाइन जमा करनी होगी।', pay: '{a} ऑनबोर्डिंग फ़ीस जमा करें', payHint: 'भुगतान की पुष्टि होने के बाद आपको ईमेल मिलेगा।',
+    fee: 'पुलिस वेरिफिकेशन फ़ीस: {a}', pay: 'पुलिस वेरिफिकेशन फ़ीस {a} जमा करें', payHint: 'भुगतान की पुष्टि होने के बाद आपको ईमेल मिलेगा।',
     need: 'पुलिस वेरिफिकेशन फ़ॉर्म में सभी * वाली जानकारी भरें।',
     priorQ: 'क्या आपका पुलिस वेरिफिकेशन पहले से हो चुका है?', yes: 'हाँ', no: 'नहीं', priorRef: 'पिछले पुलिस वेरिफिकेशन का रेफरेंस ID',
     priorCert: 'पुलिस वेरिफिकेशन सर्टिफिकेट', priorHint: 'सिर्फ़ फ़ोटो (JPG, PNG, WebP) या PDF, अधिकतम 3 MB। फ़ोटो अपने आप छोटी हो जाती है।',
@@ -94,7 +94,7 @@
   } : {
     sec: 'Police verification form', hint: 'Needed for your police verification. Fields with * are compulsory.', father: "Father's name", mother: "Mother's name", dob: 'Date of birth',
     alt: 'Alternate mobile', prev: 'Previous address', idType: 'ID proof type', emName: 'Emergency contact name', emRel: 'Relation', emPhone: 'Emergency contact mobile',
-    fee: 'After this form you pay the onboarding fee of {a} online.', pay: 'Pay onboarding fee {a}', payHint: 'You get an e-mail once the payment is verified.',
+    fee: 'Police verification fee: {a}', pay: 'Pay police verification fee {a}', payHint: 'You get an e-mail once the payment is verified.',
     need: 'Fill in every field marked * in the police verification form.',
     priorQ: 'Is your police verification already done?', yes: 'Yes', no: 'No', priorRef: 'Previous police verification reference ID',
     priorCert: 'Police verification certificate', priorHint: 'Only a photo (JPG, PNG, WebP) or a PDF, max 3 MB. Photos are shrunk automatically.',
@@ -103,8 +103,7 @@
   };
   var CERT_MAX = 3 * 1024 * 1024, PRIOR = null;
   // the parent / guardian is asked once, with who they are; when it is the father his name is not asked again
-  var RELS = hi ? [['father', 'पिता'], ['mother', 'माता'], ['brother', 'भाई'], ['sister', 'बहन'], ['uncle', 'चाचा / मामा'], ['aunt', 'चाची / मामी'], ['grandfather', 'दादा / नाना'], ['grandmother', 'दादी / नानी'], ['spouse', 'पति / पत्नी'], ['guardian', 'स्थानीय अभिभावक'], ['other', 'अन्य']]
-    : [['father', 'Father'], ['mother', 'Mother'], ['brother', 'Brother'], ['sister', 'Sister'], ['uncle', 'Uncle'], ['aunt', 'Aunt'], ['grandfather', 'Grandfather'], ['grandmother', 'Grandmother'], ['spouse', 'Husband / wife'], ['guardian', 'Local guardian'], ['other', 'Other']];
+  var RELS = hi ? [['father', 'पिता'], ['mother', 'माता'], ['uncle', 'चाचा / मामा']] : [['father', 'Father'], ['mother', 'Mother'], ['uncle', 'Uncle']];
   var STATES = ['Andaman & Nicobar', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh', 'Dadra & Nagar Haveli and Daman & Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu & Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal'];
   var G = hi ? { rel: 'अभिभावक कौन हैं', gender: 'लिंग', male: 'पुरुष', female: 'महिला', other: 'अन्य', ps: 'स्थायी पते का थाना (पुलिस स्टेशन)', district: 'ज़िला', state: 'राज्य', choose: 'चुनें…' }
     : { rel: 'Parent / guardian is your', gender: 'Gender', male: 'Male', female: 'Female', other: 'Other', ps: 'Area police station (of the permanent address)', district: 'District', state: 'State', choose: 'Choose…' };
@@ -203,7 +202,6 @@
       fld('j_college', T.college + ' *', 'type="text" maxlength="120" required') +
       fld('j_idno', T.idNo + ' *', 'type="text" inputmode="numeric" maxlength="12" placeholder="12-digit Aadhaar" pattern="[0-9]{12}" required') +
       fld('j_address', T.address + ' *', 'type="text" maxlength="240" required') +
-      '<div class="full"><label class="f" for="j_lang">' + esc(T.lang) + '</label><select id="j_lang"><option value="en">English</option><option value="hi"' + (hi ? ' selected' : '') + '>हिन्दी</option></select></div>' +
       sec(T.guardianSec) +
       selHtml('j_grel', G.rel, RELS, true).replace('<option value="father">', '<option value="father" selected>') +
       fld('j_guardian', T.guardian + ' *', 'type="text" maxlength="80" required') +
@@ -225,7 +223,9 @@
         '<div id="j_pvref" hidden style="margin-top:6px"><label class="f" for="j_pvrefno">' + esc(T.pvRef) + '</label>' +
         '<input id="j_pvrefno" type="text" maxlength="60" autocomplete="one-off"></div></div>' : '') +
       (ONB.on && ONB.pv ? sec(F.priorQ) +
-        '<div class="full"><div class="row nw" style="gap:28px;min-height:44px;align-items:center"><label class="row nw" style="gap:8px;white-space:nowrap;font-weight:600;font-size:15px"><input type="radio" name="j_prior" value="no" checked style="width:20px;height:20px;min-height:0;flex:none;margin:0;padding:0;accent-color:#4338ca"> ' + esc(F.no) + '</label><label class="row nw" style="gap:8px;white-space:nowrap;font-weight:600;font-size:15px"><input type="radio" name="j_prior" value="yes" style="width:20px;height:20px;min-height:0;flex:none;margin:0;padding:0;accent-color:#4338ca"> ' + esc(F.yes) + '</label></div></div>' +
+        '<div class="full"><input type="hidden" id="j_prior" value="no"><div class="row nw" style="gap:10px">' +
+        '<button type="button" class="btn primary" data-prior="no" aria-pressed="true" style="flex:1;min-height:48px">' + esc(F.no) + '</button>' +
+        '<button type="button" class="btn" data-prior="yes" aria-pressed="false" style="flex:1;min-height:48px">' + esc(F.yes) + '</button></div></div>' +
         '<div class="full" id="j_priorbox" hidden><div class="fgrid">' + fld('j_priorref', F.priorRef + ' *', 'type="text" maxlength="40"') +
         '<div class="full"><label class="f" for="j_priorcert">' + esc(F.priorCert) + ' *</label><input id="j_priorcert" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"><div class="hint" style="margin-top:4px">' + esc(F.priorHint) + '</div></div>' +
         '<div class="full"><div class="note">' + esc(F.priorNoFee) + '</div></div></div></div>' : '') +
@@ -297,9 +297,11 @@
 
     var grel = document.getElementById('j_grel'), fw = document.getElementById('j_fatherw');
     if (grel && fw) grel.addEventListener('change', function () { fw.hidden = grel.value === 'father'; });
-    [].forEach.call(jf.querySelectorAll('input[name=j_prior]'), function (r) {
-      r.addEventListener('change', function () {
-        var yes = !!jf.querySelector('input[name=j_prior][value=yes]:checked');
+    [].forEach.call(jf.querySelectorAll('button[data-prior]'), function (bt) {
+      bt.addEventListener('click', function () {
+        var yes = bt.dataset.prior === 'yes';
+        document.getElementById('j_prior').value = yes ? 'yes' : 'no';
+        [].forEach.call(jf.querySelectorAll('button[data-prior]'), function (o) { var on = o === bt; o.classList.toggle('primary', on); o.setAttribute('aria-pressed', on ? 'true' : 'false'); });
         document.getElementById('j_priorbox').hidden = !yes;
         var fn = document.getElementById('j_feenote'); if (fn) fn.hidden = yes;
         var pf = document.getElementById('j_pvformbox'); if (pf) pf.hidden = yes;
@@ -350,7 +352,7 @@
         err.textContent = hi ? 'कृपया सही ईमेल पता भरें।' : 'Please enter a valid email address.';
         return;
       }
-      var pvForm = null, priorYes = !!(ONB.on && ONB.pv && jf.querySelector('input[name=j_prior][value=yes]:checked'));
+      var pvForm = null, priorYes = !!(ONB.on && ONB.pv && val('j_prior') === 'yes');
       if (ONB.on && ONB.pv && priorYes) {
         // already verified: only what the registration already has (the team checks the certificate)
         pvForm = { id_type: 'aadhaar', id_ref: val('j_idno').replace(/\D/g, ''), guardian_name: val('j_guardian'), guardian_relation: val('j_grel') || 'father', emergency_name: val('j_guardian'), emergency_phone: gphone || '' };
@@ -361,7 +363,7 @@
         if (!pvForm.father_name || !pvForm.gender || !pvForm.dob || !pvForm.police_station || !pvForm.district || !pvForm.state) { err.textContent = F.need; return; }
       }
       PRIOR = null;
-      if (ONB.on && ONB.pv && jf.querySelector('input[name=j_prior][value=yes]:checked')) {
+      if (priorYes) {
         var ref = refOk(val('j_priorref'));
         if (!ref) { err.textContent = F.needRef; return; }
         var cf = document.getElementById('j_priorcert');
@@ -372,7 +374,7 @@
         pvForm: pvForm,
         name: name, phone: phone,
         email: email, college: val('j_college'), idNo: val('j_idno'), address: val('j_address'),
-        lang: val('j_lang') || 'en', guardian: val('j_guardian'), guardianRelation: val('j_grel') || '',
+        lang: hi ? 'hi' : 'en', guardian: val('j_guardian'), guardianRelation: val('j_grel') || '',
         guardianPhone: gphone,
         note: val('j_note'),
         pvDone: !!(done && done.checked), pvRefNo: val('j_pvrefno'), pvState: PV.state,

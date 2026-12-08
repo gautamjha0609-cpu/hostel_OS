@@ -15,7 +15,7 @@
   var st = { info: null, status: 'LOADING', upi: null, amount: 0, polls: 0, timer: null, msg: '' };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   var inr = function (n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }); };
-  document.title = 'Onboarding fee';
+  document.title = 'Police verification fee';
 
   function api(action, extra) {
     return fetch('/api/public?sub=onboarding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: action, id: ONB, t: TOKEN }, extra || {})) })
@@ -35,7 +35,7 @@
     var i = st.info || {};
     if (st.status === 'LOADING') return card('<div class="spin"></div><p class="muted">Loading…</p>');
     if (st.status === 'ERROR') return card('<h2>Payment link</h2><p>' + esc(st.msg) + '</p>');
-    var head = '<h2 style="margin:6px 0 2px">' + esc(i.pg || 'Your PG') + '</h2><div class="muted sm">' + esc(i.name ? 'Hi ' + i.name + ' · ' : '') + 'Onboarding fee</div>';
+    var head = '<h2 style="margin:6px 0 2px">' + esc(i.pg || 'Your PG') + '</h2><div class="muted sm">' + esc(i.name ? 'Hi ' + i.name + ' · ' : '') + 'Police verification fee</div>';
     // police verification already done elsewhere: there is no fee to pay at all (not a payment)
     if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') return card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your police verification is already done. The HostelOS verification team will check your reference ID and certificate.</p>');
     if (st.status === 'PAID' || (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived'))) {
@@ -59,7 +59,7 @@
       return card(head + '<p style="margin:16px 0;color:#b91c1c">' + esc(st.msg || 'The payment was not completed.') + '</p><button class="btn primary block" id="onb-pay">Try again · ' + inr(i.amount) + '</button>');
     }
     if (TYPE === 'renewal') return card(head + '<p style="margin:16px 0">Annual renewal of your HostelOS registration.</p><button class="btn primary block" id="onb-pay">Pay renewal fee</button>');
-    return card(head + '<div class="big" style="margin:16px 0 4px;font-weight:700">' + inr(i.amount) + '</div><div class="hint" style="margin-bottom:14px">Registration fee, set by HostelOS. Paid securely through Cashfree.</div>' +
+    return card(head + '<div class="big" style="margin:16px 0 4px;font-weight:700">' + inr(i.amount) + '</div><div class="hint" style="margin-bottom:14px">Police verification fee, set by HostelOS. Paid securely through Cashfree.</div>' +
       '<button class="btn primary block" id="onb-pay">Pay ' + inr(i.amount) + '</button>' +
       '<p class="hint" style="margin-top:10px">Your registration is confirmed only after the bank confirms the payment.</p>');
   }

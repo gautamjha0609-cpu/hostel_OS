@@ -265,6 +265,8 @@ async function join(req, res) {
     const needDocs = docSlots(h.settings && h.settings.docs);
     if (docs.length < needDocs.length) throw new HttpError(400, 'Please upload every document: ' + needDocs.join(', '));
     const onb = await onboardingInfo(h.id);
+    // an old copy of this page (cached on the phone) has no police verification part: say so plainly
+    if (onb.on && onb.pv && !e.pvForm && !(e.priorPv && e.priorPv.yes)) throw new HttpError(409, 'This registration page is an old version. Please reload the page (pull down to refresh) and fill the form again.');
     // with central onboarding the standard PV form is part of registration, checked here like the rest
     // "Police verification already done": no fee; the previous reference ID and the certificate are compulsory
     let prior = null;

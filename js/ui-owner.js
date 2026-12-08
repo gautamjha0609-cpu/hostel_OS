@@ -743,7 +743,6 @@ A.checkin = (el, opts = {}) => {
       { name: 'college', label: 'College / office', maxlength: 120, required: true }, { name: 'idNo', label: 'Aadhaar card number', maxlength: 12, placeholder: '12-digit Aadhaar', required: true },
       { name: 'address', label: 'Permanent address', full: true, maxlength: 240, required: true },
       // central onboarding: what the police need, asked here once (the parent / guardian above is not asked again)
-      ...(typeof wfOnbOn === 'function' && wfOnbOn() ? pvCheckInFields() : []),
       { type: 'section', label: 'Room & money' },
       { name: 'bed', label: 'Room & bed', type: 'select', options: bedOpts, value: pre, required: true },
       { name: 'checkIn', label: 'Check-in date', type: 'date', value: today(), required: true },
@@ -761,9 +760,11 @@ A.checkin = (el, opts = {}) => {
       // Shown whenever police verification is on for this PG, with or without the HostelOS fee.
       ...((typeof wfOnbOn === 'function' && wfOnbOn()) || pvOn() ? [
         { type: 'section', label: 'Police verification' },
-        { name: 'pvPrior', label: 'Police verification already done?', type: 'checkbox', value: false, full: true, info: t('Yes: enter the reference ID and upload the certificate (photo or PDF, max 3 MB); no fee. No: verification is done for this resident.') },
+        { name: 'pvPrior', label: 'Is the police verification already done?', type: 'select', value: 'no', full: true, options: [{ v: 'no', l: 'No' }, { v: 'yes', l: 'Yes' }] },
         { name: 'pvRef', label: 'Previous PV reference ID', maxlength: 40, plain: true, hidden: true },
         { name: 'pvCert', label: 'Police verification certificate (photo or PDF)', type: 'file', accept: CERT_ACCEPT, hidden: true },
+        // "No": the details the police need, exactly as on the QR form
+        ...(typeof wfOnbOn === 'function' && wfOnbOn() ? pvCheckInFields().slice(1) : []),
         // the fee the super admin set for this PG (never typed here)
         ...(typeof wfOnbOn === 'function' && wfOnbOn() && wf.onbFee ? [{ type: 'html', key: 'feeNote', html: `<div class="note">${ico('shield', 'sm')} ${esc(t('Police verification fee'))}: <b>${inr(wf.onbFee)}</b></div>` }] : []),
       ] : []),
@@ -773,11 +774,11 @@ A.checkin = (el, opts = {}) => {
     onChange: (v, form, changed) => {
       // Previous entry: switches on for a past check-in date (the owner can still change it), then draws the old-bills table
       prevEntryOnChange(v, form, changed, 'checkIn');
-      if ('pvPrior' in v) { showField(form, 'pvRef', !!v.pvPrior); showField(form, 'pvCert', !!v.pvPrior); showField(form, 'feeNote', !v.pvPrior); }
+      const priorYes = v.pvPrior === 'yes';
+      if ('pvPrior' in v) { showField(form, 'pvRef', priorYes); showField(form, 'pvCert', priorYes); showField(form, 'feeNote', !priorYes); }
       // already verified: the detailed police form is not needed
-      for (const k of ['gender', 'dob', 'policeStation', 'district', 'pstate']) if (k in v) showField(form, k, !v.pvPrior);
-      $$('.sec-d', form).forEach(el => { if (/police verification details/i.test(el.textContent)) el.hidden = !!v.pvPrior; });
-      if ('fatherName' in v) showField(form, 'fatherName', v.guardianRel !== 'father' && !v.pvPrior);
+      for (const k of ['gender', 'dob', 'policeStation', 'district', 'pstate']) if (k in v) showField(form, k, !priorYes);
+      if ('fatherName' in v) showField(form, 'fatherName', v.guardianRel !== 'father' && !priorYes);
       if (changed === 'meterNow' || changed === 'meterNowReset' || changed === 'bed') meterGuard(form, v, 'meterNow', String(v.bed || '').split('|')[0], true);
       if (changed === 'bed') { const rm = roomById(String(v.bed).split('|')[0]); if (rm) { const br = bedRent(rm, String(v.bed).split('|')[1]); setField(form, 'rent', br); setField(form, 'deposit', depositFor(br, rm)); setMeterHint(form, 'meterNow', rm.id); } }
     },
@@ -800,10 +801,10 @@ A.checkin = (el, opts = {}) => {
       if (aad.length !== 12) return t('Aadhaar number must be exactly 12 digits');
       // the police verification form (central onboarding), checked before anything is saved
       let pvForm = null;
-      if ('policeStation' in v) { pvForm = pvCheckInForm(v, !!v.pvPrior); if (typeof pvForm === 'string') return pvForm; }
+      if ('policeStation' in v) { pvForm = pvCheckInForm(v, v.pvPrior === 'yes'); if (typeof pvForm === 'string') return pvForm; }
       // already police-verified: both the reference ID and a real image / PDF certificate, checked before anything is saved
       let prior = null;
-      if (v.pvPrior) {
+      if (v.pvPrior === 'yes') {
         const ref = pvRefNorm(v.pvRef); if (!ref) return t('Enter the previous police verification reference ID: 4-40 letters, digits, / - . _');
         try { prior = { ref, prep: await pvPrepareCert((v.pvCert || [])[0]) }; } catch (e) { return e.message; }
       }

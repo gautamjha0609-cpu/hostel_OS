@@ -62,6 +62,13 @@ self.addEventListener('fetch', e => {
   // A page of the app (/home, /settings/site ...) is always the same shell, whatever the path: Vercel serves
   // index.html for it, and offline the cached copy does.
   const appPage = req.mode === 'navigate' && !/\.[a-z0-9]+$/i.test(url.pathname) && !/^\/h\//.test(url.pathname);
+  // The pages a stranger opens from a QR or a link (registration, pay link, visitor entry) and their scripts are
+  // always fetched fresh: an old cached copy would send an old form to a newer server. Offline, the cache still answers.
+  if (/\/(join|pay|visit)\.html$|\/js\/(join|pay|onboard-pay|visit)\.js$/.test(url.pathname)) {
+    e.respondWith(fetch(req).then(res => { if (res.ok) caches.open(VERSION).then(c => c.put(req, res.clone())).catch(() => {}); return res; })
+      .catch(() => caches.open(VERSION).then(c => c.match(req, { ignoreSearch: true }))));
+    return;
+  }
   e.respondWith(caches.open(VERSION).then(async cache => {
     const hit = await cache.match(appPage ? './index.html' : req, { ignoreSearch: req.mode === 'navigate' });
     if (hit) { e.waitUntil(maybeRefresh()); return hit; }
