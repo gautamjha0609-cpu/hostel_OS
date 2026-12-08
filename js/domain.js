@@ -4773,7 +4773,7 @@ function inboxItems() {
   if (can('complaints')) for (const x of rinfoUnread()) { const r = resById(x.resId); out.push({ k: 'rinfo', id: x.id, icon: rinfoIcon(x.type), ic: 'info', t: `${rinfoLabel(x.type)} - ${r ? r.name : ''}`, d: [x.text, x.from ? `${fmtShort(x.from)}${x.to && x.to !== x.from ? ' - ' + fmtShort(x.to) : ''}` : ''].filter(Boolean).join(' - '), ts: x.ts }); }
   // Police verification is the landlord's legal duty, so an overdue one belongs in the same
   // place as everything else waiting on the owner.
-  if (can('residents') && isAdmin()) for (const r of pvPending()) out.push({ k: 'pv', id: r.id, icon: 'shield', ic: 'bad', t: `${t('Police verification pending')} · ${r.name}`, d: t('Checked in {d} · {n} days ago', { d: fmtShort(r.checkIn), n: diffDays(today(), r.checkIn) }), ts: r.checkIn });
+  if (can('residents') && isAdmin() && !['owner', 'manager'].includes(ctx().role)) for (const r of pvPending()) out.push({ k: 'pv', id: r.id, icon: 'shield', ic: 'bad', t: `${t('Police verification pending')} · ${r.name}`, d: t('Checked in {d} · {n} days ago', { d: fmtShort(r.checkIn), n: diffDays(today(), r.checkIn) }), ts: r.checkIn });
   return out.sort(by('ts', -1));
 }
 
@@ -5579,7 +5579,8 @@ function pvSheet(r, hostelArg, roomArg) {
 // Who does the police verification is the super admin's decision, per hostel: the hostel's own
 // e-Mitra operator login (default), or the Sarvlekh team from the super admin console (pvPlatform).
 // The owner never does it; the owner only watches the status, so this is the one place that says who may.
-const pvByPlatform = () => { const h = Store.hostel(); return !!(h && h.modules && h.modules.pvPlatform === true); };
+// police verification is always done by the HostelOS / Sarvlekh team (no per-hostel switch any more)
+const pvByPlatform = () => true;
 const canVerifyPV = () => ctx().role === 'emitra' || isSuper();
 // Every resident who needs verification, sorted into the four states the screens show.
 function pvBoard() {

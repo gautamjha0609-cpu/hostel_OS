@@ -3897,6 +3897,8 @@ A.inqconvert = el => {
 /* ===================================================================== e-mitra / police verification portal */
 PAGES.emitra = {
   title: 'Police verification', mod: 'emitra',
+  // the owner only previews (Verification & onboarding); this queue is for the verification operator
+  when: () => !['owner', 'manager'].includes(ctx().role),
   render() {
     const B0 = pvBoard(), doer = canVerifyPV(), tab = curTab('pvt', 'pending');
     const B = { pending: [...B0.todo, ...B0.submitted], verified: B0.verified, all: [...B0.todo, ...B0.submitted, ...B0.verified].sort((a, b) => String(a.name).localeCompare(String(b.name))) };

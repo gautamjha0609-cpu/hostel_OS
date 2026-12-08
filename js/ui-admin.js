@@ -334,8 +334,7 @@ PAGES['admin-hostel'] = {
           ['res', 'Residents', st.residents || ''], ['mods', 'Modules', offN ? offN + ' off' : ''], ['users', 'Logins', mine_.own.length]], 'info')}
         ${tab === 'info' ? hostelInfoCard(h, o, st) : ''}
         ${tab === 'blocks' ? blocksCard(h) : ''}
-        ${tab === 'mods' ? group('Online payments', `<div class="li noic"><span class="body"><span class="t">${esc(modLabel('cashfree'))}</span><span class="d">${esc(t('Off by default. Switch on only for a hostel that has agreed to online UPI collection: its owner then sees the Cashfree settlement setup and residents can pay through the gateway.'))}</span></span><span class="end"><label class="sw"><input type="checkbox" data-hmod="cashfree" data-h="${id}" ${mine.cashfree === true ? 'checked' : ''} aria-label="${esc(modLabel('cashfree'))}"><span></span></label></span></div>`)
-          + group('Police verification', `<div class="li noic"><span class="body"><span class="t">${esc(modLabel('pvPlatform'))}</span><span class="d">${esc(t('Off: the hostel has its own e-Mitra operator login. On: your team verifies this hostel from Police verification in this console. The owner only watches the status either way.'))}</span></span><span class="end"><label class="sw"><input type="checkbox" data-hmod="pvPlatform" data-h="${id}" ${mine.pvPlatform === true ? 'checked' : ''} aria-label="${esc(modLabel('pvPlatform'))}"><span></span></label></span></div>`)
+        ${tab === 'mods' ? ''
           + groups.map(([title, keys]) => group(title, keys.map(row).join(''))).join('')
           + about('Core screens — Home, Approvals, Rooms, Residents, Payments and Settings — are always on. Switching a module off hides it for everyone in this hostel; nothing already recorded is deleted, and switching it back on brings it all back.') : ''}
         ${tab === 'res' ? hostelResidentsCard(h) : ''}
@@ -817,7 +816,8 @@ document.addEventListener('change', async e => {
 adm.pv = adm.pv || { rows: null, loading: false, error: '' };
 const PVA_STATE = { none: ['Pending', 'bad'], submitted: ['Submitted', 'warn'], verified: ['Completed', 'ok'], rejected: ['Rejected', 'bad'] };
 const pvaState = r => { const s = (r.pv || {}).status; return s === 'verified' ? 'verified' : s === 'submitted' ? 'submitted' : s === 'rejected' ? 'rejected' : 'none'; };
-const pvaHostels = () => ((adm.data || {}).hostels || []).filter(h => h.modules && h.modules.pvPlatform === true);
+// police verification is always done by the HostelOS / Sarvlekh team, for every active hostel
+const pvaHostels = () => ((adm.data || {}).hostels || []).filter(h => h.status !== 'inactive');
 async function pvaFetch(hid, kind, id) {
   if (!CLOUD) return (await Backend.pull(hid)).filter(x => x.kind === kind && !x.deleted && (!id || x.id === id));
   if (id) return Backend.list('docs', `&hostel_id=eq.${hid}&id=eq.${encodeURIComponent(id)}&limit=1`);
