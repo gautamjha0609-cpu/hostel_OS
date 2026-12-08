@@ -1,6 +1,6 @@
 {
-  "name": "Sarvlekh — Hostel & PG Manager",
-  "short_name": "Sarvlekh",
+  "name": "RahoMate — Hostel & PG Manager",
+  "short_name": "RahoMate",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",

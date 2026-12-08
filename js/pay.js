@@ -335,7 +335,7 @@
       box.innerHTML =
         '<div class="card">' +
         '<div style="text-align:center">' +
-        '<img class="logo" src="icons/icon.svg" alt="" width="72" height="72">' +
+        '<img class="logo" src="icons/icon.svg" alt="RahoMate" width="72" height="72"><div class="unit">A Unit of Sarvlekh</div>' +
         '<h2 style="margin:8px 0 2px">' + esc(hostelName) + '</h2>' +
         '<div class="muted sm">' + esc(residentName) + ' · ' + esc(invTitle) + '</div>' +
         '<div class="big" style="margin:16px 0 4px;font-weight:700">' + inr(amt) + '</div>' +

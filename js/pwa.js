@@ -89,7 +89,7 @@ const Pwa = (() => {
       evt = null; store.set(KEY.installed, '1');
       try { window.sessionStorage.setItem('hostelos.pwa.mode', 'standalone'); } catch (e) {}
       if (typeof closeModal === 'function') closeModal();
-      if (typeof toast === 'function') toast(tr('Installed. Open Sarvlekh from your home screen or desktop.'));
+      if (typeof toast === 'function') toast(tr('Installed. Open RahoMate from your home screen or desktop.'));
       changed();
     });
     if (typeof navigator !== 'undefined' && typeof navigator.getInstalledRelatedApps === 'function') {
@@ -124,11 +124,11 @@ const Pwa = (() => {
   // The steps for the browsers that have no button to press. Short, in the order the screen shows them.
   function steps(m, e) {
     const list = {
-      ios: [`${tr('Tap the Share button')} ${I.share} ${e.browser === 'safari' ? tr('at the bottom of Safari') : tr('in your browser')}.`, `${tr('Scroll down and tap')} <b>${tr('Add to Home Screen')}</b> ${I.plus}.`, `${tr('Tap')} <b>${tr('Add')}</b>. ${tr('Sarvlekh now sits on your home screen.')}`],
+      ios: [`${tr('Tap the Share button')} ${I.share} ${e.browser === 'safari' ? tr('at the bottom of Safari') : tr('in your browser')}.`, `${tr('Scroll down and tap')} <b>${tr('Add to Home Screen')}</b> ${I.plus}.`, `${tr('Tap')} <b>${tr('Add')}</b>. ${tr('RahoMate now sits on your home screen.')}`],
       'safari-mac': [`${tr('In the menu bar choose')} <b>${tr('File')}</b>.`, `${tr('Click')} <b>${tr('Add to Dock')}</b>.`, `${tr('Click')} <b>${tr('Add')}</b>.`],
       'firefox-android': [`${tr('Tap the menu')} ${I.dots}.`, `${tr('Tap')} <b>${tr('Install')}</b>.`, `${tr('Tap')} <b>${tr('Add')}</b>.`],
       chromium: e.os === 'desktop'
-        ? [`${tr('Look for the install icon')} ${I.install} ${tr('at the right end of the address bar and click it.')}`, `${tr('Or open the menu')} ${I.dots} ${tr('and choose')} <b>${tr('Install Sarvlekh')}</b> / <b>${tr('Save and share')} &gt; ${tr('Install page as app')}</b>.`, `${tr('Click')} <b>${tr('Install')}</b>.`]
+        ? [`${tr('Look for the install icon')} ${I.install} ${tr('at the right end of the address bar and click it.')}`, `${tr('Or open the menu')} ${I.dots} ${tr('and choose')} <b>${tr('Install RahoMate')}</b> / <b>${tr('Save and share')} &gt; ${tr('Install page as app')}</b>.`, `${tr('Click')} <b>${tr('Install')}</b>.`]
         : [`${tr('Tap the menu')} ${I.dots}.`, `${tr('Tap')} <b>${tr('Install app')}</b> ${tr('or')} <b>${tr('Add to Home screen')}</b>.`, `${tr('Tap')} <b>${tr('Install')}</b>.`],
     };
     return list[m] || [];
@@ -140,21 +140,21 @@ const Pwa = (() => {
     if (typeof openModal !== 'function') return;
     const e = env(), m = e.mode;
     // The menu button works until the app is really running as an app: a remembered "installed" flag from an app that was later removed must not hide it.
-    if (manual ? standalone() : installed()) { if (manual && typeof toast === 'function') toast(tr('Sarvlekh is already installed on this device.')); return; }
+    if (manual ? standalone() : installed()) { if (manual && typeof toast === 'function') toast(tr('RahoMate is already installed on this device.')); return; }
     if (manual && m === 'prompt') { prompt(); return; }          // the menu button: go straight to the browser's own dialog
-    const lead = `<div class="pwa"><img src="/icons/icon-192.png" alt="" width="64" height="64"><div><b>${esc(tr('Use Sarvlekh like an app'))}</b><p>${esc(tr('Opens full screen from your home screen or desktop, loads faster and keeps you signed in.'))}</p></div></div>`;
+    const lead = `<div class="pwa"><img src="/icons/icon-192.png" alt="" width="64" height="64"><div><b>${esc(tr('Use RahoMate like an app'))}</b><p>${esc(tr('Opens full screen from your home screen or desktop, loads faster and keeps you signed in.'))}</p></div></div>`;
     let body, foot;
     if (m === 'prompt') {
       body = lead;
       foot = `<button class="btn" data-act="pwanever">${esc(tr('Don\'t ask again'))}</button><button class="btn" data-act="pwalater">${esc(tr('Not now'))}</button><button class="btn primary" data-act="pwainstall">${esc(tr('Install app'))}</button>`;
     } else if (m === 'none') {
-      body = `${lead}<div class="note">${esc(e.inApp ? tr('This page is open inside another app, which cannot install it. Tap the menu and choose "Open in browser" (Chrome or Safari), then try again.') : tr('This browser cannot install apps. Open Sarvlekh in Chrome or Edge to install it.'))}</div>`;
+      body = `${lead}<div class="note">${esc(e.inApp ? tr('This page is open inside another app, which cannot install it. Tap the menu and choose "Open in browser" (Chrome or Safari), then try again.') : tr('This browser cannot install apps. Open RahoMate in Chrome or Edge to install it.'))}</div>`;
       foot = `<button class="btn primary" data-act="close">${esc(tr('Got it'))}</button>`;
     } else {
       body = `${lead}<ol class="pwa-steps">${steps(m, e).map(x => `<li>${x}</li>`).join('')}</ol>`;
       foot = `<button class="btn" data-act="pwanever">${esc(tr('Don\'t ask again'))}</button><button class="btn primary" data-act="pwalater">${esc(tr('Got it'))}</button>`;
     }
-    openModal({ title: tr('Install Sarvlekh'), body, foot });
+    openModal({ title: tr('Install RahoMate'), body, foot });
   }
 
   // When the app opens: if not installed, show prompt. Never over a form, never if installed/snoozed.

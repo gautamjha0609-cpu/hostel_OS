@@ -11,7 +11,7 @@ window.HOSTELOS_CONFIG = {
   SUPABASE_ANON_KEY: 'sb_publishable_wJBega8WTIdXoeRGZOGpRQ_bqtASc1n',
   VAPID_PUBLIC_KEY: 'BLYXNsamzeGRN76Fmay6zeSKP0osOT9acfLBGAlY4Ml-q12dWbY4uW9ilLb6u5trQhY0_FG-NaY_fWeKwiDFEyw',
   AUTH_EMAIL_DOMAIN: 'login.hostelos.app', // must match AUTH_EMAIL_DOMAIN on Vercel (if you set one)
-  APP_NAME: 'Sarvlekh',
+  APP_NAME: 'RahoMate',
   // The domain a hostel's public page is advertised on. Set it once the domain points at this
   // deployment, and every owner's link becomes https://sarvlekh.in/h/<their-hostel-name>.
   // Left empty, the page is still reachable by hostel id, so nothing waits on DNS.

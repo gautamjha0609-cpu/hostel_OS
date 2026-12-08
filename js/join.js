@@ -149,7 +149,7 @@
       });
   };
   var shell = function (inner) {
-    box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="" width="96" height="96"><h1>' + esc(NAME || T.title) + '</h1><p class="sub">' + esc(T.sub) + '</p>' + inner;
+    box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="RahoMate" width="96" height="96"><div class="unit">A Unit of Sarvlekh</div><h1>' + esc(NAME || T.title) + '</h1><p class="sub">' + esc(T.sub) + '</p>' + inner;
   };
   var fail = function (msg) { shell('<div class="card"><div class="empty">' + esc(msg) + '</div></div>'); };
   var val = function (id) { var el = document.getElementById(id); return el ? el.value.trim() : ''; };

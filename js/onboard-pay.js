@@ -27,7 +27,7 @@
     if (typeof qrcode === 'undefined' || !text) return '';
     try { var c = qrcode(0, 'M'); c.addData(text); c.make(); return c.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } catch (e) { return ''; }
   }
-  function card(inner) { box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="" width="72" height="72"><div class="card" style="text-align:center">' + inner + '</div>'; bind(); }
+  function card(inner) { box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="RahoMate" width="72" height="72"><div class="unit">A Unit of Sarvlekh</div><div class="card" style="text-align:center">' + inner + '</div>'; bind(); }
   function bind() {
     var b = document.getElementById('onb-pay'); if (b) b.onclick = startPay;
     var c = document.getElementById('onb-check'); if (c) c.onclick = function () { st.polls = 0; check(true); };

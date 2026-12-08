@@ -35,7 +35,7 @@
     return fetch('/api/public/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ h: H, k: K }, body)) })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || T.fail); e.status = r.status; throw e; } return d; }); });
   };
-  var shell = function (inner) { box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="" width="96" height="96"><h1>' + esc(NAME || T.title) + '</h1><p class="sub">' + esc(T.title) + '</p>' + inner; };
+  var shell = function (inner) { box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="RahoMate" width="96" height="96"><div class="unit">A Unit of Sarvlekh</div><h1>' + esc(NAME || T.title) + '</h1><p class="sub">' + esc(T.title) + '</p>' + inner; };
   var fail = function (msg) { shell('<div class="card"><div class="empty">' + esc(msg) + '</div></div>'); };
 
   function form() {

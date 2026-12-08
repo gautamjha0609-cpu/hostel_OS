@@ -158,7 +158,7 @@ function buildShell() {
   const superIn = String(c.key || '').startsWith('super:');
   $('#app').innerHTML = `<div class="app ${solo ? 'solo' : ''}">
     <aside class="side" id="side" aria-label="${esc(t('Main menu'))}">
-      <div class="brand"><img src="/icons/icon.svg" alt=""><div style="min-width:0">${esc(CFG.APP_NAME || 'Sarvlekh')}<small>${esc(h ? h.name : t('Platform'))}${h && h.settings && h.settings.demo ? ' <b style="color:var(--warn)">· DEMO</b>' : ''}</small></div></div>
+      <div class="brand"><img src="/icons/icon.svg" alt=""><div style="min-width:0">${esc(CFG.APP_NAME || 'RahoMate')}<small class="unit">A Unit of Sarvlekh</small><small>${esc(h ? h.name : t('Platform'))}${h && h.settings && h.settings.demo ? ' <b style="color:var(--warn)">· DEMO</b>' : ''}</small></div></div>
       <nav class="nav" id="nav"></nav>
       <div class="side-foot"><div id="installSlot"></div>${li({ icon: 'user', ic: 'mute', t: Store.me.full_name, d: t(ROLES[c.role] ? ROLES[c.role].l : ''), act: 'go', attrs: 'data-to="me"' })}</div>
     </aside>
@@ -394,7 +394,7 @@ function renderNoAccess() {
   $('#app').innerHTML = `<div class="auth"><div class="box card">${empty('No hostel linked to this login', 'Ask your PG owner or the platform admin to give you access.', btn('Log out', 'logout'))}</div></div>`;
 }
 function renderSetup() {
-  $('#app').innerHTML = `<div class="auth"><div class="box"><img class="logo" src="/icons/icon.svg" alt=""><h1>${esc(t('First-time setup'))}</h1><p class="sub">${esc(t('Create the super admin account (needs SETUP_KEY from Vercel).'))}</p><div class="card"><form id="setupForm" class="stack" novalidate>
+  $('#app').innerHTML = `<div class="auth"><div class="box"><img class="logo" src="/icons/icon.svg" alt="RahoMate"><div class="unit">A Unit of Sarvlekh</div><h1>${esc(t('First-time setup'))}</h1><p class="sub">${esc(t('Create the super admin account (needs SETUP_KEY from Vercel).'))}</p><div class="card"><form id="setupForm" class="stack" novalidate>
     ${fieldHtml({ name: 'key', label: 'Setup key', type: 'password' })}${fieldHtml({ name: 'full_name', label: 'Your name' })}${fieldHtml({ name: 'username', label: 'User ID', value: 'admin' })}${fieldHtml({ name: 'password', label: 'Password (min 8)', type: 'password' })}
     <div class="ferr" id="serr"></div><button class="btn primary block">${esc(t('Create super admin'))}</button></form></div></div></div>`;
   $('#setupForm').onsubmit = async e => {
