@@ -12,6 +12,8 @@
   if (!box) return;
   var orderId = q.get('order_id') || '';
   var TYPE = q.get('type') === 'renewal' ? 'renewal' : 'onboarding';
+  var GO = q.get('go') === '1';   // came straight from the registration form: open the payment without another click
+  var DONE_MSG = 'Your payment has been received successfully. Your room will be allocated shortly.';
   var st = { info: null, status: 'LOADING', upi: null, amount: 0, polls: 0, timer: null, msg: '' };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   var inr = function (n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }); };
@@ -39,12 +41,9 @@
     // police verification already done elsewhere: there is no fee to pay at all (not a payment)
     if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') return card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your police verification is already done. The HostelOS verification team will check your reference ID and certificate.</p>');
     if (st.status === 'PAID' || (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived'))) {
-      var last = (i.last || []).filter(function (p) { return p.status === 'paid'; })[0] || {};
-      return card(head + '<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:52px;height:52px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
-        '<h3 style="color:#1a8f3c">' + (i.payment_status === 'waived' ? 'No fee due' : 'Payment verified') + '</h3>' +
-        (last.txn ? '<dl class="kv" style="text-align:left;font-size:13px"><dt>Amount</dt><dd>' + inr(last.amount) + '</dd><dt>Transaction ID</dt><dd><code>' + esc(last.txn) + '</code></dd><dt>Date</dt><dd>' + esc(new Date(last.paid_at || Date.now()).toLocaleString('en-IN')) + '</dd></dl>' : '') +
-        '<p class="hint">A confirmation e-mail has been sent to you. Your police verification takes 3–5 working days.</p>' +
-        (i.admission_status === 'admitted' ? '<div class="badge ok">Registration complete</div>' : '<p class="hint">The hostel completes your admission (room and bed).</p>'));
+      // the one and only confirmation the resident sees
+      return card('<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
+        '<h3 style="color:#1a8f3c;line-height:1.4">' + esc(i.payment_status === 'waived' ? 'Your registration has been received. Your room will be allocated shortly.' : DONE_MSG) + '</h3>');
     }
     if (st.status === 'CHECKOUT') {
       var p = st.upi || {}, any = p.default || p.gpay || p.phonepe || p.paytm || '';
@@ -98,6 +97,7 @@
       if (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived')) st.status = 'PAID';
       else if (orderId && st.status !== 'FAILED') { st.status = 'CHECKOUT'; poll(); }
       else if (st.status === 'LOADING') st.status = 'READY';
+      if (st.status === 'READY' && GO) { GO = false; return startPay(); }
       render();
     }).catch(function (e) { st.status = 'ERROR'; st.msg = e.message; render(); });
   }

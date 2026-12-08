@@ -440,6 +440,11 @@
   var FAILED = [], UPLOADED = {};
   function finish(entry, out) {
     var o = out && out.onboarding;
+    // Registration form -> payment gateway -> one confirmation after the payment. Nothing in between.
+    if (o && o.fee && o.payment_status !== 'paid' && o.id && o.token) {
+      location.assign('/pay.html?onb=' + encodeURIComponent(o.id) + '&t=' + encodeURIComponent(o.token) + '&go=1');
+      return;
+    }
     var warn = FAILED.length ? '<p class="hint" style="color:#b45309;margin-top:8px">' + esc((hi ? 'ये दस्तावेज़ अपलोड नहीं हो सके, कृपया हॉस्टल को दोबारा दें: ' : 'These documents could not be uploaded - please give them to the hostel again: ') + FAILED.join(', ')) + '</p>' : '';
     shell('<div class="card" style="text-align:center"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
       '<h2 style="margin:6px 0">' + esc(T.done) + '</h2>' + warn +
