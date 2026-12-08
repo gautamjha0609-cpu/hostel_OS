@@ -4773,7 +4773,8 @@ function inboxItems() {
   if (can('complaints')) for (const x of rinfoUnread()) { const r = resById(x.resId); out.push({ k: 'rinfo', id: x.id, icon: rinfoIcon(x.type), ic: 'info', t: `${rinfoLabel(x.type)} - ${r ? r.name : ''}`, d: [x.text, x.from ? `${fmtShort(x.from)}${x.to && x.to !== x.from ? ' - ' + fmtShort(x.to) : ''}` : ''].filter(Boolean).join(' - '), ts: x.ts }); }
   // Police verification is the landlord's legal duty, so an overdue one belongs in the same
   // place as everything else waiting on the owner.
-  if (can('residents') && isAdmin() && !['owner', 'manager'].includes(ctx().role)) for (const r of pvPending()) out.push({ k: 'pv', id: r.id, icon: 'shield', ic: 'bad', t: `${t('Police verification pending')} · ${r.name}`, d: t('Checked in {d} · {n} days ago', { d: fmtShort(r.checkIn), n: diffDays(today(), r.checkIn) }), ts: r.checkIn });
+  // PV is the HostelOS team's job: no "pending" approvals in a hostel's panel
+  if (false) for (const r of pvPending()) out.push({ k: 'pv', id: r.id, icon: 'shield', ic: 'bad', t: `${t('Police verification pending')} · ${r.name}`, d: t('Checked in {d} · {n} days ago', { d: fmtShort(r.checkIn), n: diffDays(today(), r.checkIn) }), ts: r.checkIn });
   return out.sort(by('ts', -1));
 }
 

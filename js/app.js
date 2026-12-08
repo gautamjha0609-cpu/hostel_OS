@@ -67,7 +67,7 @@ function navGroups() {
     sec('Stay & money', ['rooms', 'residents', 'payments', 'electricity', 'expenses']),
     sec('Daily operations', ['mess', 'kitchen', 'housekeeping', 'laundry', 'attendance', 'gate', 'complaints']),
     // police verification for owners: 'Verification & onboarding' (preview only); the old e-Mitra queue is not theirs
-    sec('Team & admin', ['staff', 'notices', 'reports', 'automation', ...(['owner', 'manager'].includes(c.role) ? [] : ['emitra']), 'settings']),
+    sec('Team & admin', ['staff', 'notices', 'reports', 'automation', 'settings']),
   ].filter(g => g[1].length);
 }
 function bottomNav() {

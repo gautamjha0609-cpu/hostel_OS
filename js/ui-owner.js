@@ -938,8 +938,8 @@ function pvCard(r) {
     rows.push(li({ icon: 'file', ic: pv.central === 'approved' ? 'ok' : 'warn', t: t('Police verification certificate'), d: pv.requestNo || '',
       end: pv.central === 'approved' || pv.priorVerified ? `<button type="button" class="btn sm ok" data-act="pvcert" data-id="${esc(pv.verificationId)}">${ico('eye', 'sm')} ${esc(t('Preview'))}</button>` : badge('Pending', 'warn'), chev: false }));
   } else if (!pv.certificatePath && pv.status !== 'verified') rows.push(li({ icon: 'file', ic: 'warn', t: t('Police verification certificate'), end: badge('Pending', 'warn'), chev: false }));
-  // only the platform admin changes or uploads anything here
-  const actions = isSuper() && !pv.verificationId ? `<div class="row wrap" style="gap:8px">
+  // nothing is changed or uploaded from a hostel's panel: the HostelOS team works in its own PV workspace
+  const actions = false ? `<div class="row wrap" style="gap:8px">
       ${portal ? btn('Fill police form', 'pvopen', `data-id="${r.id}"`, 'primary sm', 'globe') : ''}
       ${btn('Copy details', 'pvcopy', `data-id="${r.id}"`, 'sm', 'copy')}
       ${btn('Update status', 'pvstatus', `data-id="${r.id}"`, 'sm', 'check')}
@@ -3897,8 +3897,9 @@ A.inqconvert = el => {
 /* ===================================================================== e-mitra / police verification portal */
 PAGES.emitra = {
   title: 'Police verification', mod: 'emitra',
-  // the owner only previews (Verification & onboarding); this queue is for the verification operator
-  when: () => !['owner', 'manager'].includes(ctx().role),
+  // only the hostel's own e-Mitra operator login works here; owners preview in Verification & onboarding and the
+  // platform admin verifies in its own PV workspace (never from inside a hostel's panel)
+  when: () => ctx().role === 'emitra',
   render() {
     const B0 = pvBoard(), doer = canVerifyPV(), tab = curTab('pvt', 'pending');
     const B = { pending: [...B0.todo, ...B0.submitted], verified: B0.verified, all: [...B0.todo, ...B0.submitted, ...B0.verified].sort((a, b) => String(a.name).localeCompare(String(b.name))) };
