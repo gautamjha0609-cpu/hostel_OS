@@ -301,10 +301,13 @@ async function sendMail({ to, subject, html, text, attachments }) {
   if (!process.env.RESEND_API_KEY) throw new Error('E-mail is not configured (RESEND_API_KEY)');
   const from = process.env.EMAIL_FROM || 'Sarvlekh <notifications@sarvlekh.in>';
   const m = from.match(/<([^>]+)>/);
+  // a mail provider that hangs must not hold the payment webhook: give up after 10 s (the nightly job retries)
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 10000);
   const r = await fetch('https://api.resend.com/emails', {
-    method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    method: 'POST', signal: ctl.signal, headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ from: m ? `"RahoMate" <${m[1]}>` : from, to: [to], subject, html, text, ...(attachments && attachments.length ? { attachments } : {}) }),
   });
+  clearTimeout(timer);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error('Mail provider refused: ' + (j.message || r.status));
   return { id: j.id || null };
