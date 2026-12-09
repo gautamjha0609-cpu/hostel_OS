@@ -25,7 +25,7 @@ crons = ["30 21 * * *"]
 ENVIRONMENT = "production"
 APP_NAME = "HostelOS"
 # Cashfree test mode until the merchant KYC is approved; then set "production" (with the production keys as secrets)
-CASHFREE_ENVIRONMENT = "sandbox"
+CASHFREE_ENVIRONMENT = "production"
 
 [observability]
 enabled = true
