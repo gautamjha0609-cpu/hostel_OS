@@ -440,6 +440,12 @@
   var FAILED = [], UPLOADED = {};
   function finish(entry, out) {
     var o = out && out.onboarding;
+    // already verified: no payment; the application waits for the verification team's approval
+    if (o && o.prior) {
+      shell('<div class="card" style="text-align:center"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+        '<h3 style="line-height:1.4">' + esc(hi ? 'आपका आवेदन मंज़ूरी के लिए भेज दिया गया है। वेरिफिकेशन टीम आपका सर्टिफिकेट जाँचेगी; मंज़ूरी के बाद हॉस्टल आपका कमरा तय करेगा।' : 'Your application has been sent for approval. The verification team will check your certificate; after approval the hostel will allocate your room.') + '</h3></div>');
+      return;
+    }
     // Registration form -> payment gateway -> one confirmation after the payment. Nothing in between.
     if (o && o.fee && o.payment_status !== 'paid' && o.id && o.token) {
       location.assign('/pay.html?onb=' + encodeURIComponent(o.id) + '&t=' + encodeURIComponent(o.token) + '&go=1');

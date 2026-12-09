@@ -19,12 +19,42 @@ const crypto = require('crypto');
 const { HttpError, rest, sb, isValidEmail, sendViaSmtp } = require('./_lib.js');
 const Cashfree = require('./_cashfree.js');
 const Mail = require('./_email.js');
+const Pdf = require('./_pdf.js');
 
 const rpc = (fn, body) => rest('rpc/' + fn, '', { method: 'POST', body });
 const enc = encodeURIComponent;
 const ORDER_ID = /^onb_[A-Za-z0-9_]{6,40}$/;
 const isOnbOrder = id => ORDER_ID.test(String(id || ''));
-const SUBJECT = 'Resident Registration & Payment Confirmation — HostelOS';
+const SUBJECT = 'Resident Registration & Payment Confirmation — RahoMate';
+const PV_TIME = 'within 3 weeks';
+const istDay = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+
+/* ------------------------------------------------------------------ the application reaches the hostel
+ * A QR application is held ("awaiting_payment" / "awaiting_approval") and only now becomes a normal
+ * application the owner sees, with one bell. Safe to call any number of times (webhook, return page,
+ * reconciliation): only a held application of exactly that kind is released, and the bell has a fixed id. */
+async function releaseApplication(onbId, from = 'awaiting_payment', note) {
+  const [o] = await rest('resident_onboarding', `?id=eq.${enc(onbId)}&select=id,hostel_id,signup_id,res_id,resident_name,resident_phone`);
+  if (!o || !o.signup_id || o.res_id) return { released: false };
+  const [d] = await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup&select=data`);
+  if (!d || !d.data || d.data.status !== from) return { released: false };
+  const at = new Date().toISOString(), day = istDay();
+  await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...d.data, status: 'pending', releasedAt: at } } });
+  await rest('docs?on_conflict=hostel_id,id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: [{
+    hostel_id: o.hostel_id, id: 'ntf-' + o.signup_id, kind: 'ntf', res_id: null, room_id: null, day, deleted: false,
+    data: { to: 'admin', resId: null, staffId: null, read: false, title: 'New resident application', body: `${o.resident_name || ''} · ${o.resident_phone || ''} · ${note || (from === 'awaiting_payment' ? 'fee paid' : 'police verification approved')}`, link: 'residents', date: day, ts: at },
+  }] });
+  return { released: true };
+}
+// The HostelOS team rejected an "already verified" application: it never reaches the hostel.
+async function rejectApplication(onbId, why) {
+  const [o] = await rest('resident_onboarding', `?id=eq.${enc(onbId)}&select=hostel_id,signup_id,res_id`);
+  if (!o || !o.signup_id || o.res_id) return { rejected: false };
+  const [d] = await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup&select=data`);
+  if (!d || !d.data || d.data.status !== 'awaiting_approval') return { rejected: false };
+  await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...d.data, status: 'rejected', why: String(why || 'Police verification certificate not accepted').slice(0, 300), rejectedOn: istDay() } } });
+  return { rejected: true };
+}
 
 /* ------------------------------------------------------------------ gateway adapters */
 const GATEWAYS = {
@@ -184,6 +214,8 @@ async function record(p, st, source) {
   const r = await rpc('onboarding_confirm_payment', {
     p_order: p.id, p_gateway_payment: st.paymentId, p_amount: st.amount, p_bank_ref: st.bankRef || null, p_source: source, p_snapshot: st.snapshot || null,
   });
+  // paid (or the same payment again): the held application now reaches the hostel - once
+  if ((r.result === 'paid' || r.result === 'replay') && p.payment_type === 'onboarding') await releaseApplication(p.onboarding_id).catch(e => console.warn('[onboarding] release later:', e.message));
   if (r.result === 'paid' && r.first_time) await sendConfirmation(p.id).catch(e => console.warn('[onboarding] mail later:', e.message));
   const status = r.result === 'paid' || r.result === 'replay' ? 'paid' : r.result;
   return { status, order_id: p.id, result: r.result };
@@ -208,26 +240,58 @@ async function onWebhook(body) {
 
 /* ------------------------------------------------------------------ confirmation e-mail
  * Only to the resident, only after a verified payment, once. No ID numbers, no documents. */
+// Invoice number from the order (one order = one invoice, the same number every time it is printed).
+const invoiceNo = c => 'RM-' + (c.paid_at ? new Date(c.paid_at) : new Date()).toISOString().slice(0, 10).replace(/-/g, '') + '-' + String(c.order_id).replace(/[^A-Za-z0-9]/g, '').slice(-8).toUpperCase();
+const feeLabel = c => (c.payment_type === 'renewal' ? 'Annual renewal - police verification & onboarding' : 'Police verification & onboarding fee');
+// A one-page PDF invoice / payment receipt (no ID numbers, no documents).
+function invoicePdf(c) {
+  const doc = new Pdf.Pdf('Invoice ' + invoiceNo(c)), W = doc.W, L = 48, R = W - 48;
+  const when = c.paid_at ? new Date(c.paid_at) : new Date();
+  const date = when.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+  doc.rect(0, 0, W, 110, '#1e1b4b');
+  doc.text('RahoMate', L, 34, { size: 24, bold: true, color: '#ffffff' });
+  doc.text('A unit of Sarvlekh', L, 64, { size: 10, color: '#c7d2fe' });
+  doc.text('INVOICE / PAYMENT RECEIPT', L, 40, { size: 12, bold: true, color: '#ffffff', align: 'right', w: R - L });
+  doc.text(invoiceNo(c), L, 60, { size: 10, color: '#c7d2fe', align: 'right', w: R - L });
+  let y = 140;
+  const row = (k, v, bold) => { doc.text(k, L, y, { size: 10, color: '#64748b' }); doc.text(String(v || '-'), L + 160, y, { size: 10, bold, w: R - L - 160 }); y += 20; };
+  doc.text('Billed to', L, y, { size: 11, bold: true }); y += 20;
+  row('Name', c.name); row('E-mail', c.email); row('PG / hostel', c.pg_name);
+  y += 10; doc.line(L, y, R, y); y += 18;
+  doc.text('Payment', L, y, { size: 11, bold: true }); y += 20;
+  row('Invoice date', date); row('Paid on', when.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })); row('Transaction ID', c.gateway_payment_id); row('Order ID', c.order_id); row('Paid through', 'Cashfree (UPI / online)'); row('Status', 'PAID', true);
+  y += 10;
+  doc.rect(L, y, R - L, 28, '#eef2ff', 6);
+  doc.text('Description', L + 12, y + 9, { size: 10, bold: true }); doc.text('Amount', L, y + 9, { size: 10, bold: true, align: 'right', w: R - L - 12 }); y += 36;
+  doc.text(feeLabel(c), L + 12, y, { size: 10 }); doc.text(Pdf.money(c.amount), L, y, { size: 10, align: 'right', w: R - L - 12 }); y += 24;
+  doc.line(L, y, R, y); y += 12;
+  doc.text('Total paid', L + 12, y, { size: 12, bold: true }); doc.text(Pdf.money(c.amount), L, y, { size: 12, bold: true, align: 'right', w: R - L - 12 }); y += 40;
+  for (const ln of doc.wrap('Your onboarding has started. The hostel allots your room and bed, and your police verification will be completed ' + PV_TIME + '.', R - L, 10)) { doc.text(ln, L, y, { size: 10, color: '#334155' }); y += 15; }
+  doc.text('This is a computer-generated receipt and needs no signature.', L, 790, { size: 8, color: '#94a3b8' });
+  return doc.build();
+}
 function confirmationMail(c) {
   const when = c.paid_at ? new Date(c.paid_at) : new Date();
   const date = when.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   const body = [
     Mail.p(`<b style="color:#0f172a;font-size:17px">Hello ${Mail.esc(c.name || 'Resident')},</b>`),
-    Mail.p(`Your registration at <b>${Mail.esc(c.pg_name || 'your PG')}</b> and your ${c.payment_type === 'renewal' ? 'annual renewal fee' : 'onboarding fee'} payment have been received and verified.`),
+    Mail.p(`Your payment has been received successfully and verified. <b>Your onboarding at ${Mail.esc(c.pg_name || 'your PG')} has started.</b>`),
     Mail.stat('Amount paid', Mail.inr(c.amount), 'Verified with the payment gateway', 'ok'),
-    Mail.rows('Payment details', [['Transaction ID', String(c.gateway_payment_id || c.order_id)], ['Order ID', String(c.order_id)], ['Date', date], ['PG name', c.pg_name || '']]),
-    Mail.p('Your police verification will be completed within <b>3–5 working days</b>. You can follow its status in the Documents section of the HostelOS resident app.'),
-    Mail.p('Regards,<br><b>HostelOS Team / Sarvlekh</b>'),
+    Mail.rows('Payment details', [['Invoice no.', invoiceNo(c)], ['Transaction ID', String(c.gateway_payment_id || c.order_id)], ['Order ID', String(c.order_id)], ['Date', date], ['Paid for', feeLabel(c)], ['PG name', c.pg_name || '']]),
+    Mail.rows('What happens next', [['1. Room', 'The hostel allots your room and bed shortly'], ['2. Police verification', 'Completed ' + PV_TIME], ['3. Status', 'Documents section of the RahoMate app']]),
+    Mail.p('Your invoice is attached to this e-mail.'),
+    Mail.p('Regards,<br><b>Team RahoMate</b><br><span style="color:#64748b">A unit of Sarvlekh</span>'),
   ].join('');
-  const html = Mail.shell({ preheader: 'Your registration and payment are confirmed', kicker: 'Registration', title: 'Registration & payment confirmed', hostel: c.pg_name || 'HostelOS', date: date.split(',')[0], body, footnote: 'This is an automatic message. Please do not reply with documents or ID numbers.' });
-  const text = [`Hello ${c.name || 'Resident'},`, '', `Your registration at ${c.pg_name || 'your PG'} and your payment have been verified.`,
-    `Amount paid: Rs. ${Number(c.amount).toFixed(2)}`, `Transaction ID: ${c.gateway_payment_id || c.order_id}`, `Date: ${date}`, `PG name: ${c.pg_name || ''}`, '',
-    'Your police verification will be completed within 3-5 working days.', '', 'Regards,', 'HostelOS Team / Sarvlekh'].join('\n');
-  return { subject: SUBJECT, html, text };
+  const html = Mail.shell({ preheader: 'Payment received - your onboarding has started', kicker: 'RahoMate · Registration', title: 'Payment received, onboarding started', hostel: c.pg_name || 'RahoMate', date: date.split(',')[0], body, footnote: 'This is an automatic message from RahoMate (a unit of Sarvlekh). Please do not reply with documents or ID numbers.' });
+  const text = [`Hello ${c.name || 'Resident'},`, '', `Your payment has been received successfully and verified. Your onboarding at ${c.pg_name || 'your PG'} has started.`,
+    `Amount paid: Rs. ${Number(c.amount).toFixed(2)}`, `Invoice no.: ${invoiceNo(c)}`, `Transaction ID: ${c.gateway_payment_id || c.order_id}`, `Date: ${date}`, `PG name: ${c.pg_name || ''}`, '',
+    'The hostel allots your room and bed shortly. Your police verification will be completed ' + PV_TIME + '.', 'Your invoice is attached.', '', 'Regards,', 'Team RahoMate', 'A unit of Sarvlekh'].join('\n');
+  return { subject: SUBJECT, html, text, attachments: [{ filename: `RahoMate-invoice-${invoiceNo(c)}.pdf`, content: invoicePdf(c).toString('base64') }] };
 }
-async function sendMail({ to, subject, html, text }) {
+async function sendMail({ to, subject, html, text, attachments }) {
   if (process.env.SMTP_USER && process.env.SMTP_PASS) {
-    await sendViaSmtp({ host: process.env.SMTP_HOST || 'smtp.gmail.com', port: +(process.env.SMTP_PORT || 465), user: process.env.SMTP_USER, pass: process.env.SMTP_PASS, from: `"HostelOS" <${process.env.SMTP_USER}>`, to, subject, html, text });
+    // the plain SMTP path sends no attachment; the invoice goes with the mail provider (Resend)
+    await sendViaSmtp({ host: process.env.SMTP_HOST || 'smtp.gmail.com', port: +(process.env.SMTP_PORT || 465), user: process.env.SMTP_USER, pass: process.env.SMTP_PASS, from: `"RahoMate" <${process.env.SMTP_USER}>`, to, subject, html, text });
     return { id: null };
   }
   if (!process.env.RESEND_API_KEY) throw new Error('E-mail is not configured (RESEND_API_KEY)');
@@ -235,7 +299,7 @@ async function sendMail({ to, subject, html, text }) {
   const m = from.match(/<([^>]+)>/);
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: m ? `"HostelOS" <${m[1]}>` : from, to: [to], subject, html, text }),
+    body: JSON.stringify({ from: m ? `"RahoMate" <${m[1]}>` : from, to: [to], subject, html, text, ...(attachments && attachments.length ? { attachments } : {}) }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error('Mail provider refused: ' + (j.message || r.status));
@@ -276,9 +340,13 @@ async function reconcile({ limit = 25 } = {}) {
       }
     } catch (e) { out.errors++; }
   }
+  // safety net: a paid registration whose application was not released (a network failure at that moment)
+  const paidHeld = await rest('resident_onboarding', `?payment_status=eq.paid&res_id=is.null&signup_id=not.is.null&admission_status=eq.pending&order=updated_at.desc&limit=${limit}&select=id`).catch(() => []);
+  out.released = 0;
+  for (const o of paidHeld) { const r = await releaseApplication(o.id).catch(() => ({})); if (r.released) out.released++; }
   const mails = await rest('resident_onboarding_payments', `?status=eq.paid&email_status=in.(pending,failed)&email_attempts=lt.5&order=paid_at.asc&limit=${limit}&select=id`);
   for (const m of mails) { const r = await sendConfirmation(m.id).catch(() => ({})); if (r.sent) out.mails++; }
   return out;
 }
 
-module.exports = { GATEWAYS, gateway, isOnbOrder, settingsFor, getOnboarding, getOrder, issueToken, checkToken, payLink, openOrder, confirmOrder, onWebhook, confirmationMail, sendConfirmation, reconcile, SUBJECT, rpc };
+module.exports = { GATEWAYS, gateway, isOnbOrder, settingsFor, getOnboarding, getOrder, issueToken, checkToken, payLink, openOrder, confirmOrder, onWebhook, confirmationMail, invoicePdf, invoiceNo, sendConfirmation, reconcile, releaseApplication, rejectApplication, SUBJECT, PV_TIME, rpc };

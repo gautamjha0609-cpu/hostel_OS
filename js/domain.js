@@ -620,7 +620,9 @@ function joinUrl() {
   return new URL(`/join.html?${q}`, location.origin).href;
 }
 const signups = () => Store.all('signup');
-const pendingSignups = () => signups().filter(x => x.status !== 'admitted' && x.status !== 'rejected').sort(by('ts', -1));
+// Only applications the hostel may act on: one waiting for its fee ("awaiting_payment") or for the HostelOS
+// team's approval ("awaiting_approval") is not an application yet, and a broken one ("error") never was.
+const pendingSignups = () => signups().filter(x => !x.status || x.status === 'pending').sort(by('ts', -1));
 
 // Turning an application into a resident. Everything the applicant typed is carried over;
 // everything about money and the bed comes from the owner, here and nowhere else.

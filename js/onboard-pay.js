@@ -13,7 +13,7 @@
   var orderId = q.get('order_id') || '';
   var TYPE = q.get('type') === 'renewal' ? 'renewal' : 'onboarding';
   var GO = q.get('go') === '1';   // came straight from the registration form: open the payment without another click
-  var DONE_MSG = 'Your payment has been received successfully. Your room will be allocated shortly.';
+  var DONE_MSG = 'Your payment has been received successfully. Your onboarding has started and your police verification will be completed within 3 weeks. Your room will be allocated shortly.';
   var st = { info: null, status: 'LOADING', upi: null, amount: 0, polls: 0, timer: null, msg: '' };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   var inr = function (n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }); };
@@ -39,7 +39,7 @@
     if (st.status === 'ERROR') return card('<h2>Payment link</h2><p>' + esc(st.msg) + '</p>');
     var head = '<h2 style="margin:6px 0 2px">' + esc(i.pg || 'Your PG') + '</h2><div class="muted sm">' + esc(i.name ? 'Hi ' + i.name + ' · ' : '') + 'Police verification fee</div>';
     // police verification already done elsewhere: there is no fee to pay at all (not a payment)
-    if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') return card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your police verification is already done. The HostelOS verification team will check your reference ID and certificate.</p>');
+    if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') return card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your application has been sent for approval. The RahoMate verification team will check your police verification reference ID and certificate; after approval the hostel will allocate your room.</p>');
     if (st.status === 'PAID' || (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived'))) {
       // the one and only confirmation the resident sees
       return card('<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +

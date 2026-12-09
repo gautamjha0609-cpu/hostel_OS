@@ -279,8 +279,23 @@ async function join(req, res) {
       prior = { ref, path: cp };
     }
     const pvForm = onb.on && onb.pv ? cleanForm({ id_type: 'aadhaar', id_ref: str(e.idNo, 40), guardian_name: str(e.guardian, 80), guardian_relation: str(e.guardianRelation, 20) || undefined, emergency_phone: cleanPhone(e.guardianPhone) || '', ...(e.pvForm || {}), name, mobile: phone, email: e.email, permanent_address: e.address }, !prior) : null;
+    // One registration per person: the same mobile number with an open application is not registered twice.
+    if (onb.on) {
+      const open = await rest('docs', `?hostel_id=eq.${h.id}&kind=eq.signup&deleted=eq.false&data->>phone=eq.${phone}&data->>status=in.(awaiting_payment,awaiting_approval,pending)&updated_at=gte.${new Date(Date.now() - 60 * 864e5).toISOString()}&select=id,data&order=updated_at.desc&limit=1`);
+      if (open[0]) {
+        const st = open[0].data && open[0].data.status;
+        if (st === 'awaiting_payment') {
+          // the earlier form was sent but not paid: continue with that payment (a new link), nothing is created twice
+          const [o] = await rest('resident_onboarding', `?hostel_id=eq.${h.id}&signup_id=eq.${encodeURIComponent(open[0].id)}&select=id,payment_status,fee_amount`);
+          if (o && o.payment_status === 'pending') return res.status(200).json({ ok: true, id: open[0].id, resumed: true, onboarding: { id: o.id, token: await Onb.issueToken(o.id), fee: true, amount: Number(o.fee_amount || onb.amount), payment_status: 'pending' } });
+        } else throw new HttpError(409, st === 'awaiting_approval' ? 'You have already registered here. Your police verification certificate is being checked.' : 'You have already registered here with this mobile number. The hostel will contact you.');
+      }
+    }
+    // Payment first: with a fee to pay the application stays hidden from the hostel until the gateway confirms
+    // the payment; an "already verified" one until the HostelOS team approves the certificate.
+    const held = onb.on ? (prior ? 'awaiting_approval' : onb.fee ? 'awaiting_payment' : null) : null;
     const data = {
-      status: 'pending', name, phone,
+      status: held || 'pending', name, phone,
       guardian: str(e.guardian, 80), guardianPhone: guardianPhone || '', guardianRelation: str(e.guardianRelation, 20),
       email: str(e.email, 120), college: str(e.college, 120), idNo: str(e.idNo, 40),
       address: str(e.address, 240), lang: e.lang === 'hi' ? 'hi' : 'en',
@@ -289,12 +304,20 @@ async function join(req, res) {
       pv: { refNo: prior ? prior.ref : str(e.pvRefNo, 60), state: str(e.pvState, 8), self: !!e.pvDone || !!prior, ...(prior ? { prior: true } : {}) },
       date, ts: at, self: true,
     };
-    await insertWithNotice(h.id, { id, kind: 'signup', data, day: date },
+    if (held) await rest('docs', '', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: [{ hostel_id: h.id, id, kind: 'signup', data, day: date, res_id: null, room_id: null, deleted: false }] });
+    else await insertWithNotice(h.id, { id, kind: 'signup', data, day: date },
       { title: 'New resident application', body: `${name} · ${phone}`, link: 'residents', date, ts: at });
     let onboarding = null;
     if (onb.on) {
       try { onboarding = await startQrOnboarding(h.id, id, { name, phone, email: data.email }, pvForm, docs, onb, prior); }
-      catch (err) { console.error('[join] onboarding could not start:', err.message); }   // the application is saved; the owner's admission starts it again
+      catch (err) {
+        console.error('[join] onboarding could not start:', err.message);
+        // a held application that cannot be paid for would wait for ever: close it and let the resident send again
+        if (held) {
+          await rest('docs', `?hostel_id=eq.${h.id}&id=eq.${id}&kind=eq.signup`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...data, status: 'error' } } }).catch(() => {});
+          throw new HttpError(502, 'Your registration could not be completed. Please try again in a minute.');
+        }
+      }
     }
     return res.status(200).json({ ok: true, id, onboarding });
   }

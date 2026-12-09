@@ -422,6 +422,11 @@ function verificationActions({ makeUser }) {
     if (!PV_STATUSES.includes(b.status)) throw new HttpError(400, 'Unknown status');
     if (role === 'agent' && !AGENT_STATUSES.includes(b.status)) throw new HttpError(403, 'Agents cannot approve or reject a verification');
     const out = await rpc('pv_set_status', { p_ver: v.id, p_status: b.status, p_actor: me.id, p_role: role, p_name: actorName(me), p_remarks: str(b.remarks, 1000) || null, p_internal_note: str(b.internal, 1000) || null, p_ref_no: str(b.ref_no, 60) || null });
+    // an "already verified" QR application reaches the hostel only after the platform admin's decision
+    if (v.onboarding_id && v.prior_verified && !v.res_id) {
+      if (b.status === 'approved') await Onb.releaseApplication(v.onboarding_id, 'awaiting_approval').catch(e => console.warn('[pv] release:', e.message));
+      if (b.status === 'rejected') await Onb.rejectApplication(v.onboarding_id, str(b.remarks, 300)).catch(e => console.warn('[pv] reject:', e.message));
+    }
     if (role === 'agent') await touchAgent(me);
     return out;
   };
@@ -771,6 +776,7 @@ function verificationActions({ makeUser }) {
   A.onb_waive = async (b, me) => {
     needSuper(me);
     await rpc('onboarding_waive', { p_onb: uuid(b.onboarding_id, 'onboarding'), p_actor: me.id, p_reason: str(b.reason, 300) });
+    await Onb.releaseApplication(b.onboarding_id, 'awaiting_payment', 'fee waived').catch(() => {});
     return { ok: true };
   };
   A.onb_reconcile = async (b, me) => { needSuper(me); return Onb.reconcile({ limit: 50 }); };
