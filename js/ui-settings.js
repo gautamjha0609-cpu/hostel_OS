@@ -1252,7 +1252,7 @@ A.admcopycreds = async el => {
 };
 A.admsendcreds = el => {
   closeModal(true);
-  waOpen(el.dataset.ph, tpl(el.dataset.k === 'password' ? 'password' : 'staffWelcome', { name: String(el.dataset.n || '').split(' ')[0], role: '', hostel: (Store.hostel() || {}).name || CFG.APP_NAME || 'Sarvlekh', link: loginLink({ username: el.dataset.u, password: el.dataset.p }) }, LANG === 'hi' ? 'hi' : 'en'), 'Send login');
+  waOpen(el.dataset.ph, tpl(el.dataset.k === 'password' ? 'password' : 'staffWelcome', { name: String(el.dataset.n || '').split(' ')[0], role: '', hostel: (Store.hostel() || {}).name || CFG.APP_NAME || 'Sarvlekh', link: loginLink({ username: el.dataset.u, password: el.dataset.p }), username: el.dataset.u, password: el.dataset.p }, LANG === 'hi' ? 'hi' : 'en'), 'Send login');
 };
 A.userpw = el => {
   const ph = phone10(el.dataset.ph);

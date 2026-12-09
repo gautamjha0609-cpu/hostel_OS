@@ -1154,26 +1154,26 @@ function upiPayUrl(resId, amount) {
 const rs = n => 'Rs. ' + Math.round(+n || 0).toLocaleString('en-IN');
 const WA_TPL = {
   en: {
-    welcome: 'Hello {name},\n\nWelcome to *{hostel}*.\n\n*Your stay*\nRoom: {room}, Bed {bed}\nMonthly rent: {rent}\nSecurity deposit: {deposit}\n\n*Your app login*\nApp: {link}\nUser ID: *{username}*\nPassword: *{password}*\n\nPlease change your password after you log in for the first time.\n\nRegards,\n{hostel}',
+    welcome: 'Hello {name},\n\nWelcome to *{hostel}*.\n\n*Your stay*\nRoom: {room}, Bed {bed}\nMonthly rent: {rent}\nSecurity deposit: {deposit}\n\n*Your RahoMate app login*\nTap this link to log in. Your user ID and password fill in by themselves:\n{link}\n\nUser ID:\n```{username}```\n{pwblock}\n\nPlease change your password after you log in for the first time.\n\nRegards,\n{hostel}',
     bill: 'Hello {name},\n\nHere is your monthly bill at *{hostel}*.\n\n{lines}\n\n*Total due: {total}*\n\nPay with any UPI app (GPay / PhonePe / Paytm):\n{paylink}\n\nAfter paying, please enter the UTR number in the pay link to confirm.\n\nThank you,\n{hostel}',
     reminder: 'Hello {name},\n\nThis is a gentle reminder from *{hostel}*. The following is still pending:\n\n{lines}\n\n*Total due: {total}*\n\nYou can pay here:\n{paylink}\n\nIf you have already paid, please ignore this message.\n\nRegards,\n{hostel}',
     receipt: 'Hello {name},\n\nWe have received your payment. Thank you.\n\nAmount: *{amount}* ({mode})\nDate: {date}\nReceipt no: {no}\nBalance due: {balance}\n\nRegards,\n{hostel}',
     laundryIn: 'Hello {name},\n\nWe have received *{pcs} clothes* for laundry on {date}.\nFree pieces left this month: {free}{charge}\n\nRegards,\n{hostel}',
     laundryDone: 'Hello {name},\n\nYour laundry ({pcs} clothes) is ready. Please collect it from the laundry desk.\n\nRegards,\n{hostel}',
     checkout: 'Hello {name},\n\nYour checkout from *{hostel}* is complete. Thank you for staying with us.\n\nSecurity deposit: {deposit}\n{feeLine}Deductions (dues, damages, notice): {deduct}\n*Refund: {refund}*\n\nWe wish you all the best.\n\nRegards,\n{hostel}',
-    staffWelcome: 'Hello {name},\n\nYour login for {hostel} is ready.\n\nApp: {link}\nUser ID: *{username}*\nPassword: *{password}*\n\nPlease change your password after you log in for the first time.',
-    password: 'Hello {name},\n\nYour password has been changed.\n\nApp: {link}\nUser ID: *{username}*\nNew password: *{password}*\n\nPlease change it after you log in.',
+    staffWelcome: 'Hello {name},\n\nYour RahoMate login for *{hostel}* is ready.\n\nTap this link to log in. Your user ID and password fill in by themselves:\n{link}\n\nUser ID:\n```{username}```\nPassword:\n```{password}```\n\nPlease change your password after you log in for the first time.',
+    password: 'Hello {name},\n\nYour RahoMate password has been changed.\n\nTap this link to log in. Your user ID and new password fill in by themselves:\n{link}\n\nUser ID:\n```{username}```\nNew password:\n```{password}```\n\nPlease change it after you log in.',
   },
   hi: {
-    welcome: 'नमस्ते {name},\n\n*{hostel}* में आपका स्वागत है।\n\n*आपका कमरा*\nकमरा: {room}, बेड {bed}\nमासिक किराया: {rent}\nसिक्योरिटी डिपॉज़िट: {deposit}\n\n*आपका ऐप लॉगिन*\nऐप: {link}\nयूज़र ID: *{username}*\nपासवर्ड: *{password}*\n\nपहली बार लॉगिन करने के बाद कृपया अपना पासवर्ड बदल लें।\n\nधन्यवाद,\n{hostel}',
+    welcome: 'नमस्ते {name},\n\n*{hostel}* में आपका स्वागत है।\n\n*आपका कमरा*\nकमरा: {room}, बेड {bed}\nमासिक किराया: {rent}\nसिक्योरिटी डिपॉज़िट: {deposit}\n\n*आपका RahoMate ऐप लॉगिन*\nइस लिंक पर टैप करें, यूज़र ID और पासवर्ड अपने आप भर जाएँगे:\n{link}\n\nयूज़र ID:\n```{username}```\n{pwblock}\n\nपहली बार लॉगिन करने के बाद कृपया अपना पासवर्ड बदल लें।\n\nधन्यवाद,\n{hostel}',
     bill: 'नमस्ते {name},\n\n*{hostel}* में आपका इस महीने का बिल यह है।\n\n{lines}\n\n*कुल बकाया: {total}*\n\nकिसी भी UPI ऐप (GPay / PhonePe / Paytm) से भुगतान करें:\n{paylink}\n\nभुगतान के बाद लिंक में UTR नंबर दर्ज करें:\n\nधन्यवाद,\n{hostel}',
     reminder: 'नमस्ते {name},\n\n*{hostel}* की ओर से यह एक विनम्र याद दिलाना है। नीचे दिया गया भुगतान अभी बाकी है:\n\n{lines}\n\n*कुल बकाया: {total}*\n\nयहाँ से भुगतान करें:\n{paylink}\n\nअगर आप भुगतान कर चुके हैं तो कृपया इस संदेश को अनदेखा करें।\n\nधन्यवाद,\n{hostel}',
     receipt: 'नमस्ते {name},\n\nआपका भुगतान मिल गया है। धन्यवाद।\n\nराशि: *{amount}* ({mode})\nतारीख: {date}\nरसीद नंबर: {no}\nबाकी: {balance}\n\nधन्यवाद,\n{hostel}',
     laundryIn: 'नमस्ते {name},\n\n{date} को लॉन्ड्री के लिए *{pcs} कपड़े* मिले हैं।\nइस महीने फ्री बचे: {free}{charge}\n\nधन्यवाद,\n{hostel}',
     laundryDone: 'नमस्ते {name},\n\nआपकी लॉन्ड्री ({pcs} कपड़े) तैयार है। कृपया लॉन्ड्री डेस्क से ले जाएँ।\n\nधन्यवाद,\n{hostel}',
     checkout: 'नमस्ते {name},\n\n*{hostel}* से आपका चेकआउट पूरा हो गया है। हमारे साथ रहने के लिए धन्यवाद।\n\nसिक्योरिटी डिपॉज़िट: {deposit}\n{feeLine}कटौती (बकाया, नुकसान, नोटिस): {deduct}\n*वापसी: {refund}*\n\nआपके उज्ज्वल भविष्य की शुभकामनाएँ।\n\nधन्यवाद,\n{hostel}',
-    staffWelcome: 'नमस्ते {name},\n\n{hostel} के लिए आपका लॉगिन तैयार है।\n\nऐप: {link}\nयूज़र ID: *{username}*\nपासवर्ड: *{password}*\n\nपहली बार लॉगिन करने के बाद कृपया अपना पासवर्ड बदल लें।',
-    password: 'नमस्ते {name},\n\nआपका पासवर्ड बदल दिया गया है।\n\nऐप: {link}\nयूज़र ID: *{username}*\nनया पासवर्ड: *{password}*\n\nलॉगिन के बाद कृपया इसे बदल लें।',
+    staffWelcome: 'नमस्ते {name},\n\n*{hostel}* के लिए आपका RahoMate लॉगिन तैयार है।\n\nइस लिंक पर टैप करें, यूज़र ID और पासवर्ड अपने आप भर जाएँगे:\n{link}\n\nयूज़र ID:\n```{username}```\nपासवर्ड:\n```{password}```\n\nपहली बार लॉगिन करने के बाद कृपया अपना पासवर्ड बदल लें।',
+    password: 'नमस्ते {name},\n\nआपका RahoMate पासवर्ड बदल दिया गया है।\n\nइस लिंक पर टैप करें, यूज़र ID और नया पासवर्ड अपने आप भर जाएँगे:\n{link}\n\nयूज़र ID:\n```{username}```\nनया पासवर्ड:\n```{password}```\n\nलॉगिन के बाद कृपया इसे बदल लें।',
   },
 };
 /* Checkout message. {feeLine} is the non-refundable fee line (empty when there is none). A hostel that
@@ -2301,7 +2301,11 @@ function loginLink(login) {
   return appUrl();
 }
 function welcomeMessage(r, login) {
-  return tpl('welcome', { name: r.name.split(' ')[0], hostel: (Store.hostel() || {}).name, room: roomName(r.roomId), bed: r.bed, rent: rs(r.rent), deposit: rs(r.deposit), link: loginLink(login), username: login ? login.username : r.username || '-', password: login ? login.password : t('(your mobile number)') }, waLang(r));
+  // the password is shown only when it was just made; a resend cannot know it (it may have been changed)
+  const lang = waLang(r), hi = lang === 'hi', pw = login && login.password;
+  const pwblock = pw ? (hi ? 'पासवर्ड' : 'Password') + ':\n```' + pw + '```'
+    : (hi ? 'पासवर्ड: जो पहले भेजा गया था। भूल गए हों तो हॉस्टल से रीसेट करवा लें।' : 'Password: the one sent to you earlier. Forgot it? Ask the hostel office to reset it.');
+  return tpl('welcome', { name: r.name.split(' ')[0], hostel: (Store.hostel() || {}).name, room: roomName(r.roomId), bed: r.bed, rent: rs(r.rent), deposit: rs(r.deposit), link: loginLink(login), username: login ? login.username : r.username || '-', password: pw || (hi ? '(जो पहले भेजा गया था)' : '(the one sent to you earlier)'), pwblock }, lang);
 }
 function shiftBed(resId, roomId, bedId, newRent, opts = {}) {
   const r = resById(resId), room = roomById(roomId);
