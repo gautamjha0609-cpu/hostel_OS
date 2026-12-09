@@ -347,6 +347,8 @@ const DEFAULT_SETTINGS = {
     lang: 'en',
     tpl: {},
     remind: { on: true, days: [1, 5, 10] },
+    // e-mail this month's bill and the payment reminders by themselves (residents with an e-mail address)
+    autoMail: true,
     // channel: how the monthly bill goes out in bulk - 'whatsapp' | 'email' | 'both' | 'off' (set by the platform admin).
     // A single message (a reminder, an admission) is always sent one at a time by the owner, whatever this says.
     monthly: { on: true, fallbackDay: 10, template: '', language: 'en', channel: 'whatsapp' },
@@ -1443,15 +1445,18 @@ function bulkMailPlan(kind = 'bill', opts = {}) {
     // a bill mail is about this month's bill: everyone who owes something, plus anyone whose bill is not complete yet (so it can be shown as pending)
     : activeRes().map(r => ({ r, due: resDue(r.id), od: resOverdue(r.id) })).filter(x => x.due > 0 || !isBillingComplete(x.r.id, ym).complete);
   if (opts.only) list = list.filter(x => opts.only.has(x.r.id));
+  // automatic run: only the residents chosen (they all have an e-mail); nobody is moved to "app notice only"
+  if (opts.auto) list = list.filter(x => emailState(x.r) === 'ok');
   const day = bmailDay(kind), out = { kind, total: list.length, todo: [], done: [], noEmail: [], blocked: [], emailed: 0, appOnly: 0, at: day.ts || '', day };
   for (const x of list) {
     if ((day.mailed || []).includes(x.r.id)) { out.done.push(x); out.emailed++; continue; }
     if ((day.appOnly || []).includes(x.r.id)) { out.done.push(x); out.appOnly++; continue; }
-    if (kind === 'bill') {
+    if (kind === 'bill' && !opts.ready) {
       const c = isBillingComplete(x.r.id, ym);
       if (!c.complete) { out.blocked.push({ ...x, reason: c.reason || '', why: /electricity/i.test(c.reason || '') ? 'reading' : /invoice/i.test(c.reason || '') ? 'bill' : /rent/i.test(c.reason || '') ? 'rent' : 'other' }); continue; }
       if (!(x.due > 0)) continue;   // complete and nothing to pay: nothing to send
     }
+    if (kind === 'bill' && opts.ready && !(x.due > 0)) continue;
     if (emailState(x.r) === 'ok') out.todo.push(x); else out.noEmail.push(x);
   }
   return out;
@@ -1487,7 +1492,7 @@ async function sendBulkMail(kind = 'bill', opts = {}) {
     for (const x of plan.noEmail) notify({ to: 'res', resId: x.r.id, title: t(cfg.title), body: billMessage(x.r, kind === 'reminder' ? 'reminder' : 'bill').text, category: 'fee', link: 'r-home' });
     bmailSave(kind, today(), mailedIds, appIds, failedMap);
   }
-  return { status: 'sent', plan, sent, failed, reason, noEmail: plan.noEmail.length, demo };
+  return { status: 'sent', plan, sent, failed, reason, noEmail: plan.noEmail.length, demo, mailed: mailedIds, failedIds: Object.keys(failedMap) };
 }
 // A notice to everyone, by e-mail, once per notice (the notice is already in every resident's app).
 async function sendNoticeMail(n) {
@@ -2959,6 +2964,8 @@ function addReading({ roomId, curr, date = today(), prev, qrCode = null, photo =
     if (odd) notify({ to: 'admin', title: t('Unusual electricity reading'), body: `${room.no}: ${units} ${t('units')} (${t('last')} ${avg})` });
   } else {
     billMeter(m);
+    // the bill may be complete now (rent + this month's electricity): e-mail it without waiting for the next app open
+    if (typeof setTimeout === 'function' && !SEEDING) setTimeout(() => { runAutoMail({ force: true }).catch(() => {}); }, 4000);
   }
   return m;
 }
@@ -4419,7 +4426,11 @@ const RULES = [
 // in the header must not decide who gets charged this month.
 // Rules a hostel can actually use: the kitchen ones only exist where the kitchen module is on.
 const visibleRules = () => RULES.filter(r => !r.kitchen || orgEnabled('kitchen'));
-function runAutomation(force) { return withAllBlocks(() => runAutomationAll(force)); }
+function runAutomation(force) {
+  const n = withAllBlocks(() => runAutomationAll(force));
+  Promise.resolve().then(() => runAutoMail()).catch(e => console.warn('[automail]', e && e.message));
+  return n;
+}
 function runAutomationAll(force) {
   if (!Store.ctx || !Store.ctx.hostelId) return 0;
   const key = `hostelos.auto.${Store.ctx.hostelId}.${today()}.${ctx().role}`;
@@ -4503,6 +4514,73 @@ function remindersDue() {
     const logId = `log-rem-${old.id}-${st}`; if (Store.get(logId) || bmailDone('reminder', x.r.id)) continue;
     out.push({ r: x.r, due: x.due, logId, stage: st });
   }
+  return out;
+}
+/* Automatic e-mail: this month's bill and the payment reminders go by themselves - no tap.
+ * Thought through, not blind:
+ *  - only residents with a valid e-mail; the rest stay in Approvals to be sent on WhatsApp
+ *  - the bill waits for THIS month's meter reading (never last month's); from the fallback day it goes with rent only
+ *  - nobody whose UPI payment (UTR) is waiting for the owner's approval is mailed or reminded
+ *  - each bill / reminder stage is remembered (the same log rows WhatsApp uses), so it goes once, from any device
+ *  - it runs only on fresh data (right after a sync), never in the demo, at most every 10 minutes per device
+ * The owner gets one note per run: who was mailed, who is still waiting and why. */
+const autoMailOn = () => (S().wa || {}).autoMail !== false;
+let AUTOMAIL_AT = 0, AUTOMAIL_RETRY = null;
+function billsWaitingForReading() {
+  const m = S().wa.monthly || {}; if (m.on === false || !orgEnabled('electricity')) return [];
+  const d0 = today(), ym = ymOf(d0), fb = +m.fallbackDay || 10; if (+d0.slice(8) >= fb) return [];
+  return activeRes().filter(r => {
+    if (!Store.get(`inv-rent-${r.id}-${ym}`) || Store.get(`log-mbill-${r.id}-${ym}`)) return false;
+    if (!resInvoices(r.id).some(i => i.period === ym && i.type === 'rent' && invBal(i) > 0)) return false;
+    return !meters().some(x => x.roomId === r.roomId && !x.opening && ymOf(x.date) === ym);
+  });
+}
+async function runAutoMail(opts = {}) {
+  if (!autoMailOn() || !Store.ctx || !Store.ctx.hostelId || !isAdmin() || !can('payments') || mailIsSimulated()) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  // stale data could re-send what another phone already sent: wait for a fresh sync
+  if (!Store.lastSync || Date.now() - Store.lastSync > 120e3) {
+    if (!AUTOMAIL_RETRY && !opts.retried) AUTOMAIL_RETRY = setTimeout(() => { AUTOMAIL_RETRY = null; runAutoMail({ ...opts, retried: true }); }, 15e3);
+    return null;
+  }
+  if (!opts.force && Date.now() - AUTOMAIL_AT < 10 * 60e3) return null;
+  AUTOMAIL_AT = Date.now();
+  const claimed = new Set(Store.all('claim').filter(c => c.status === 'pending').map(c => c.resId));
+  const pick = list => ({ go: list.filter(x => emailState(x.r) === 'ok' && !claimed.has(x.r.id)), noMail: list.filter(x => emailState(x.r) !== 'ok'), utr: list.filter(x => emailState(x.r) === 'ok' && claimed.has(x.r.id)) });
+  const names = l => l.slice(0, 6).map(x => (x.r || x).name.split(' ')[0]).join(', ') + (l.length > 6 ? ` +${l.length - 6}` : '');
+  const out = {};
+  for (const kind of ['bill', 'reminder']) {
+    let due = withAllBlocks(() => (kind === 'bill' ? monthlyBillsDue() : remindersDue()));
+    // no reminder before this month's bill has gone, nor within 3 days of it (a bill and a reminder together is spam)
+    if (kind === 'reminder') {
+      const ym = ymOf(today()), monthlyOn = (S().wa.monthly || {}).on !== false;
+      due = due.filter(x => {
+        if (!monthlyOn || !Store.get(`inv-rent-${x.r.id}-${ym}`)) return true;
+        const log = Store.get(`log-mbill-${x.r.id}-${ym}`);
+        return !!log && diffDays(today(), log.date || today()) >= 3;
+      });
+    }
+    const { go, noMail, utr } = pick(due);
+    const waiting = kind === 'bill' ? withAllBlocks(billsWaitingForReading) : [];
+    if (!go.length) { out[kind] = { sent: 0 }; continue; }
+    let r;
+    try { r = await withAllBlocks(() => sendBulkMail(kind, { only: new Set(go.map(x => x.r.id)), ready: kind === 'bill', auto: true })); }
+    catch (e) { r = { sent: 0, failed: go.length, mailed: [], reason: e.message }; }
+    const mailed = new Set(r.mailed || []), sentList = go.filter(x => mailed.has(x.r.id)), failed = go.filter(x => !mailed.has(x.r.id));
+    markReminded(sentList);
+    out[kind] = { sent: sentList.length, failed: failed.length, noMail: noMail.length, waiting: waiting.length, utr: utr.length };
+    if (!sentList.length && !failed.length) continue;
+    const label = kind === 'bill' ? t('Monthly bill') : t('Payment reminder');
+    const lines = [];
+    if (sentList.length) lines.push(t('E-mailed to {n}: {who}', { n: sentList.length, who: names(sentList) }));
+    if (failed.length) lines.push(t('Could not e-mail {n}: {who}', { n: failed.length, who: names(failed) }));
+    if (noMail.length) lines.push(t('{n} without e-mail (send on WhatsApp from Approvals): {who}', { n: noMail.length, who: names(noMail) }));
+    if (waiting.length) lines.push(t('{n} waiting for this month\'s meter reading: {who}', { n: waiting.length, who: names(waiting) }));
+    if (utr.length) lines.push(t('{n} held back - their UPI payment is waiting for your approval: {who}', { n: utr.length, who: names(utr) }));
+    notify({ id: `ntf-automail-${kind}-${Date.now().toString(36)}`, to: 'admin', title: `${label} · ${t('e-mailed automatically')}`, body: lines.join('\n'), link: 'inbox', category: 'fee' });
+    if (sentList.length) alog(kind === 'bill' ? 'mbill' : 'remind', t('{n} sent by e-mail automatically', { n: sentList.length }));
+  }
+  if (typeof render === 'function') try { render(); } catch (e) { /* not on a page */ }
   return out;
 }
 /* The monthly bill: rent + electricity for this month in ONE message per resident, once.

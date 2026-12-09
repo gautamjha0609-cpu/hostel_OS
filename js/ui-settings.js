@@ -657,6 +657,10 @@ const SETTINGS_PAGES = {
         if (v.on && !days.length) return 'Enter at least one day, e.g. 1, 5, 10';
         return { wa: { remind: { on: v.on, days } } };
       })}
+      <div class="group-t">${esc(t('Automatic e-mail'))}${tip(esc(t('The monthly bill and the payment reminders are e-mailed by themselves, no tap needed. Only residents with an e-mail address; the bill waits for this month’s meter reading (rent only from the fallback day); nobody whose UPI payment is waiting for your approval is reminded. You get a note of who was mailed and who is still pending. WhatsApp stays available for everyone.')))}</div>
+      ${settingsForm('automail', [
+        { name: 'on', label: 'E-mail the monthly bill and payment reminders automatically', type: 'checkbox', value: w.autoMail !== false, full: true },
+      ], v => ({ wa: { autoMail: !!v.on } }))}
       ${orgEnabled('automation') ? `      <div class="group-t">${esc(t('Monthly bill'))}${tip(esc(t('The only message sent automatically once WhatsApp is connected: each resident gets ONE message a month with rent and electricity together. It goes out after the room’s meter is read. Everything else (welcome, receipts, notices, reminders) opens WhatsApp for you to press Send.')))}</div>
       ${settingsForm('monthly', [
         { name: 'on', label: 'Send each resident one monthly bill (rent + electricity)', type: 'checkbox', value: (w.monthly || {}).on !== false, full: true },
