@@ -316,7 +316,8 @@ PAGES['admin-hostel'] = {
     const o = adm.data.orgs.find(x => x.id === h.org_id) || {};
     const orgMods = o.modules || {}, mine = h.modules || {};
     const listed = new Set(MOD_GROUPS.flatMap(g => g[1]));
-    const groups = [...MOD_GROUPS, ['Other', OPTIONAL_MODULES.filter(k => !listed.has(k))]].filter(g => g[1].length);
+    // only modules that can be switched (laundry stays hidden until the new one is ready)
+    const groups = [...MOD_GROUPS.map(g => [g[0], g[1].filter(k => k !== 'laundry' || LAUNDRY_LIVE)]), ['Other', OPTIONAL_MODULES.filter(k => !listed.has(k))]].filter(g => g[1].length);
     const on = k => orgMods[k] !== false && mine[k] !== false;
     const row = k => {
       const note = modNote(k);   // no plan lock: the super admin can switch any module on for any hostel

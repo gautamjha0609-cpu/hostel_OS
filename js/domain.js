@@ -2,6 +2,9 @@
 /* Sarvlekh business logic. Pure rules on top of Store — no DOM here except WhatsApp/URL helpers. */
 
 /* ===================================================================== modules & roles */
+// Laundry is being rebuilt. Until the new one is ready it is off everywhere - owner, staff, resident and the
+// platform admin's module list - whatever a hostel's switches say. Set to true when the new laundry ships.
+const LAUNDRY_LIVE = false;
 const MODULES = [
   { k: 'home', l: 'Home', icon: 'home', core: true },
   { k: 'inbox', l: 'Approvals', icon: 'inbox', core: true },
@@ -31,7 +34,7 @@ const MOD = Object.fromEntries(MODULES.map(m => [m.k, m]));
 // Online payments (the Cashfree gateway) is one: a hostel that has not been set up for it sees none of it.
 const OPT_IN_MODULES = ['cashfree', 'pvPlatform'];
 // Modules the super admin can switch off per client. Core modules are always on.
-const OPTIONAL_MODULES = MODULES.filter(m => !m.core).map(m => m.k).concat(['residentApp']);
+const OPTIONAL_MODULES = MODULES.filter(m => !m.core && (m.k !== 'laundry' || LAUNDRY_LIVE)).map(m => m.k).concat(['residentApp']);
 // Some modules cannot stand alone: the kitchen works out what to cook from the mess menu, and
 // inquiries come from the public landing page. Switching one of those off on its own
 // would leave a broken workflow, so a switch here moves its partners with it —
@@ -85,6 +88,7 @@ const STAFF_ROLE_BY_DEPT = {
 };
 
 function isModOnHostel(mod, h = Store.hostel(), o = Store.org()) {
+  if (mod === 'laundry' && !LAUNDRY_LIVE) return false;
   if (MOD[mod] && MOD[mod].core) return true;
   if (o && o.modules && o.modules[mod] === false) return false;
   if (h && h.modules && h.modules[mod] === false) return false;
@@ -108,6 +112,7 @@ const isResident = () => ctx().role === 'resident';
 // do not pay for is off in all their hostels), and the per-hostel switch turns it off in one
 // PG only. Missing key = on, so an untouched hostel inherits everything.
 function orgEnabled(mod) {
+  if (mod === 'laundry' && !LAUNDRY_LIVE) return false;
   if (OPT_IN_MODULES.includes(mod)) { const h0 = Store.hostel(); const o0 = Store.org(); return !!(h0 && h0.modules && h0.modules[mod] === true) && !(o0 && o0.modules && o0.modules[mod] === false); }
   if (MOD[mod] && MOD[mod].core) return true;
   const o = Store.org(); if (o && o.modules && o.modules[mod] === false) return false;
