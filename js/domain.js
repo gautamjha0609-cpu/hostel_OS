@@ -1457,6 +1457,8 @@ function bulkMailPlan(kind = 'bill', opts = {}) {
   return out;
 }
 const bmailLines = r => openInv(r.id).map(i => `${i.title}: ${rs(invBal(i))}`).join('\n');
+// the same bills as data, so the mail can show a proper table (due date, overdue in red)
+const bmailItems = r => openInv(r.id).map(i => ({ label: i.title, amount: invBal(i), due: i.due || '', overdue: !!(i.due && i.due < today()) }));
 async function sendBulkMail(kind = 'bill', opts = {}) {
   const plan = bulkMailPlan(kind, opts), cfg = BMAIL[kind] || BMAIL.bill, h = Store.hostel() || {}, demo = mailIsSimulated();
   const everyone = [...plan.todo, ...plan.noEmail];
@@ -1464,7 +1466,7 @@ async function sendBulkMail(kind = 'bill', opts = {}) {
   let sent = 0, failed = 0, reason = '';
   const mailedIds = [], appIds = [], failedMap = {};
   const items = plan.todo.map(x => ({ x, item: { to: x.r.email, subject: `${h.name || 'Hostel'} · ${t(cfg.title)}`, text: billMessage(x.r, kind === 'reminder' ? 'reminder' : 'bill').text, res_id: x.r.id,
-    brand: { hostelName: h.name || 'Hostel', title: t(cfg.title), headline: t(cfg.head), recipientName: x.r.name, intro: t(cfg.intro, { h: h.name || 'your hostel' }), bodyLines: bmailLines(x.r), amountDue: x.due, payLink: payLinkFor(x.r, x.due, undefined), payLinks: payLinksFor(x.r).length > 1 ? payLinksFor(x.r) : undefined, date: fmtDate(today()) } } }));
+    brand: { kind, hostelName: h.name || 'Hostel', title: t(cfg.title), headline: t(cfg.head), recipientName: x.r.name, intro: t(cfg.intro, { h: h.name || 'your hostel' }), bodyLines: bmailLines(x.r), items: bmailItems(x.r), amountDue: x.due, payLink: payLinkFor(x.r, x.due, undefined), payLinks: payLinksFor(x.r).length > 1 ? payLinksFor(x.r) : undefined, date: fmtDate(today()) } } }));
   const replyTo = (S().pay || {}).email || undefined;
   try {
     // 25 to a request: one login check and one rate-limit hit for 25 mails, and the mail service takes them as one batch
