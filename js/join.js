@@ -17,6 +17,17 @@
   var H = q.get('h') || '', K = q.get('k') || '', NAME = q.get('n') || '';
   var CFG = window.HOSTELOS_CONFIG || {}, CLOUD = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
   var hi = (navigator.language || '').toLowerCase().indexOf('hi') === 0;
+  (function freshForm() {
+    var me = document.currentScript && document.currentScript.src, mine = (/[?&]v=([^&]+)/.exec(me || '') || [])[1];
+    if (!mine || !window.fetch) return;
+    fetch('/join.html?fresh=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (html) {
+      var live = (/js\/join\.js\?v=([^"'&]+)/.exec(html || '') || [])[1];
+      if (!live || live === mine) return;
+      var key = 'joinReload:' + live;
+      try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch (e) { return; }
+      var u = new URL(location.href); u.searchParams.set('r', live); location.replace(u.href);
+    }).catch(function () {});
+  })();
   var T = hi ? {
     title: 'नया रजिस्ट्रेशन', sub: 'अपनी जानकारी भरें', you: 'आपकी जानकारी',
     name: 'पूरा नाम', phone: 'मोबाइल नंबर (WhatsApp)', email: 'ईमेल', college: 'कॉलेज / ऑफिस',
@@ -227,7 +238,11 @@
         '<button type="button" class="btn primary" data-prior="no" aria-pressed="true" style="flex:1;min-height:48px">' + esc(F.no) + '</button>' +
         '<button type="button" class="btn" data-prior="yes" aria-pressed="false" style="flex:1;min-height:48px">' + esc(F.yes) + '</button></div></div>' +
         '<div class="full" id="j_priorbox" hidden><div class="fgrid">' + fld('j_priorref', F.priorRef + ' *', 'type="text" maxlength="40"') +
-        '<div class="full"><label class="f" for="j_priorcert">' + esc(F.priorCert) + ' *</label><input id="j_priorcert" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"><div class="hint" style="margin-top:4px">' + esc(F.priorHint) + '</div></div>' +
+        '<div class="full"><label class="f">' + esc(F.priorCert) + ' *</label><input id="j_priorcert" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf" hidden>' +
+        // phones open only the photo gallery for a mixed "photo or PDF" picker, so each gets its own button
+        '<div class="row nw" style="gap:10px"><button type="button" class="btn" data-cert="image/*" style="flex:1;min-height:44px">' + esc(hi ? 'फ़ोटो चुनें' : 'Upload photo') + '</button>' +
+        '<button type="button" class="btn" data-cert="application/pdf" style="flex:1;min-height:44px">' + esc(hi ? 'PDF चुनें' : 'Upload PDF') + '</button></div>' +
+        '<div id="j_certv" class="hint" style="margin-top:6px"></div><div class="hint" style="margin-top:4px">' + esc(F.priorHint) + '</div></div>' +
         '<div class="full"><div class="note">' + esc(F.priorNoFee) + '</div></div></div></div>' : '') +
       // the detailed form is only for a verification HostelOS does; "already done" sends the certificate instead
       (ONB.on && ONB.pv ? '<div class="full" id="j_pvformbox"><div class="fgrid">' + sec(F.sec) + '<div class="full"><div class="hint">' + esc(F.hint) + '</div></div>' +
@@ -297,6 +312,23 @@
 
     var grel = document.getElementById('j_grel'), fw = document.getElementById('j_fatherw');
     if (grel && fw) grel.addEventListener('change', function () { fw.hidden = grel.value === 'father'; });
+    var certIn = document.getElementById('j_priorcert'), certV = document.getElementById('j_certv'), certUrl = null;
+    if (certIn) {
+      [].forEach.call(jf.querySelectorAll('button[data-cert]'), function (bt) {
+        bt.addEventListener('click', function () { certIn.accept = bt.dataset.cert === 'application/pdf' ? 'application/pdf,.pdf' : 'image/jpeg,image/png,image/webp,image/heic,image/heif'; certIn.click(); });
+      });
+      certIn.addEventListener('change', function () {
+        if (certUrl) { URL.revokeObjectURL(certUrl); certUrl = null; }
+        var f = certIn.files && certIn.files[0];
+        certV.textContent = '';
+        if (!f) return;
+        certUrl = URL.createObjectURL(f);
+        var ok = document.createElement('span'); ok.textContent = '\u2713 ' + (f.name || (hi ? 'फ़ाइल' : 'File')) + ' \u00b7 ';
+        var a = document.createElement('a'); a.href = certUrl; a.target = '_blank'; a.rel = 'noopener'; a.textContent = hi ? 'देखें' : 'View';
+        a.style.fontWeight = '600';
+        certV.appendChild(ok); certV.appendChild(a);
+      });
+    }
     [].forEach.call(jf.querySelectorAll('button[data-prior]'), function (bt) {
       bt.addEventListener('click', function () {
         var yes = bt.dataset.prior === 'yes';

@@ -183,7 +183,9 @@ async function openOrder({ onboardingId, type = 'onboarding', baseUrl, token }) 
       tags: { kind: 'onboarding', onboarding_id: o.id, hostel_id: o.hostel_id, type },
     });
   } catch (e) {
-    await rpc('onboarding_mark_order', { p_order: r.order_id, p_status: 'failed', p_source: 'api', p_note: 'Gateway refused the order' }).catch(() => {});
+    const why = String((e && (e.code ? e.code + ': ' : '') + (e.message || '')) || 'unknown').replace(/\s+/g, ' ').slice(0, 240);
+    console.error('[onboarding] Cashfree refused order', r.order_id, why);
+    await rpc('onboarding_mark_order', { p_order: r.order_id, p_status: 'failed', p_source: 'api', p_note: 'Gateway refused the order: ' + why }).catch(() => {});
     throw new HttpError(502, 'The payment gateway could not start the payment. Please try again.');
   }
   await rpc('onboarding_set_session', { p_order: r.order_id, p_gateway_order: made.gatewayOrderId, p_session: made.sessionId });

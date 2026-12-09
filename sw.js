@@ -30,7 +30,16 @@ self.addEventListener('activate', e => {
     e.waitUntil(caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k)))).then(() => self.clients.claim()));
     return;
   }
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== VERSION + ':meta').map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(async keys => {
+    const old = keys.filter(k => k !== VERSION && k !== VERSION + ':meta');
+    await Promise.all(old.map(k => caches.delete(k)));
+    await self.clients.claim();
+    // An update: a registration / payment page open right now may be an old copy this worker's
+    // predecessor served from its cache. Reload those (they keep their address, so nothing is lost).
+    if (!old.length) return;
+    const wins = await self.clients.matchAll({ type: 'window' });
+    await Promise.all(wins.filter(c => /\/(join|pay|visit)\.html(\?|$)/.test(new URL(c.url).pathname + '?')).map(c => c.navigate(c.url).catch(() => {})));
+  }));
 });
 
 // Background refresh of everything cached, at most every REFRESH_MS.
