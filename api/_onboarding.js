@@ -183,7 +183,9 @@ async function openOrder({ onboardingId, type = 'onboarding', baseUrl, token }) 
       tags: { kind: 'onboarding', onboarding_id: o.id, hostel_id: o.hostel_id, type },
     });
   } catch (e) {
-    const why = String((e && (e.code ? e.code + ': ' : '') + (e.message || '')) || 'unknown').replace(/\s+/g, ' ').slice(0, 240);
+    let why = String((e && (e.code ? e.code + ': ' : '') + (e.message || '')) || 'unknown').replace(/\s+/g, ' ').slice(0, 240);
+    // which kind of key is in use (never the key itself): a TEST app id cannot work in production
+    try { const c = Cashfree.getEnvConfig(); if (/authentication/i.test(why)) why += ` [env=${c.environment}, app id ${/^TEST/i.test(c.clientId) ? 'is a TEST key' : 'is not a TEST key'}, ${c.clientId.length} chars, secret ${/^cfsk_ma_test/i.test(c.clientSecret) ? 'is a TEST secret' : /^cfsk_ma_prod/i.test(c.clientSecret) ? 'is a PROD secret' : 'of unknown kind'}]`; } catch (x) { /* diagnosis only */ }
     console.error('[onboarding] Cashfree refused order', r.order_id, why);
     await rpc('onboarding_mark_order', { p_order: r.order_id, p_status: 'failed', p_source: 'api', p_note: 'Gateway refused the order: ' + why }).catch(() => {});
     throw new HttpError(502, 'The payment gateway could not start the payment. Please try again.');

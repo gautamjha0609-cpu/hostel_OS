@@ -12,7 +12,10 @@
   if (!box) return;
   var orderId = q.get('order_id') || '';
   var TYPE = q.get('type') === 'renewal' ? 'renewal' : 'onboarding';
-  var GO = q.get('go') === '1';   // came straight from the registration form: open the payment without another click
+  var GO = q.get('go') === '1';
+  // the install card waits for the last screen (and holds back the browser's own banner until then)
+  (function () { var me = document.currentScript && document.currentScript.src, s = document.createElement('script'); s.src = '/js/install-card.js' + ((/\?v=[^&]+/.exec(me || '') || [''])[0]); document.head.appendChild(s); })();
+  function installCard() { var go = function () { if (window.RmInstall) window.RmInstall.mount(box.querySelector('.card')); }; if (window.RmInstall) go(); else setTimeout(go, 1200); }   // came straight from the registration form: open the payment without another click
   var DONE_MSG = 'Your payment has been received successfully. Your onboarding has started and your police verification will be completed within 3 weeks. Your room will be allocated shortly.';
   var st = { info: null, status: 'LOADING', upi: null, amount: 0, polls: 0, timer: null, msg: '' };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
@@ -39,11 +42,12 @@
     if (st.status === 'ERROR') return card('<h2>Payment link</h2><p>' + esc(st.msg) + '</p>');
     var head = '<h2 style="margin:6px 0 2px">' + esc(i.pg || 'Your PG') + '</h2><div class="muted sm">' + esc(i.name ? 'Hi ' + i.name + ' · ' : '') + 'Police verification fee</div>';
     // police verification already done elsewhere: there is no fee to pay at all (not a payment)
-    if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') return card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your application has been sent for approval. The RahoMate verification team will check your police verification reference ID and certificate; after approval the hostel will allocate your room.</p>');
+    if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') { card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your application has been sent for approval. The RahoMate verification team will check your police verification reference ID and certificate; after approval the hostel will allocate your room.</p>'); return installCard(); }
     if (st.status === 'PAID' || (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived'))) {
       // the one and only confirmation the resident sees
-      return card('<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
+      card('<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
         '<h3 style="color:#1a8f3c;line-height:1.4">' + esc(i.payment_status === 'waived' ? 'Your registration has been received. Your room will be allocated shortly.' : DONE_MSG) + '</h3>');
+      return installCard();
     }
     if (st.status === 'CHECKOUT') {
       var p = st.upi || {}, any = p.default || p.gpay || p.phonepe || p.paytm || '';

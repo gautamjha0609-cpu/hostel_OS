@@ -6,8 +6,9 @@
 const crypto = require('crypto');
 
 function getEnvConfig() {
-  const clientId = process.env.CASHFREE_CLIENT_ID || process.env.CASHFREE_APP_ID || '';
-  const clientSecret = process.env.CASHFREE_CLIENT_SECRET || process.env.CASHFREE_SECRET_KEY || '';
+  // trimmed: a key pasted into a dashboard often carries a space or a line break, which Cashfree rejects
+  const clientId = String(process.env.CASHFREE_CLIENT_ID || process.env.CASHFREE_APP_ID || '').trim();
+  const clientSecret = String(process.env.CASHFREE_CLIENT_SECRET || process.env.CASHFREE_SECRET_KEY || '').trim();
   const env = (process.env.CASHFREE_ENVIRONMENT || 'sandbox').toLowerCase().trim();
   const apiVersion = process.env.CASHFREE_API_VERSION || '2023-08-01';
   const webhookSecret = process.env.CASHFREE_WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || clientSecret;
