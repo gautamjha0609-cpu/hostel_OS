@@ -182,6 +182,20 @@ button { background: none; border: 0; cursor: pointer; }
 .in:has(input) .ico { top: 50%; transform: translateY(-50%); }
 .in input, .in textarea { width: 100%; background: #fff; color: var(--ink); border: 0; border-radius: calc(14 * var(--u)); padding: 0 calc(12 * var(--u)) 0 calc(42 * var(--u)); font-size: max(calc(13.5 * var(--u)), 16px); min-height: max(calc(30 * var(--u)), 42px); display: block; }
 .in textarea { min-height: calc(70 * var(--u)); padding-top: calc(7 * var(--u)); resize: vertical; }
+/* the room-type list and the date look like the other fields on every browser (iPhone otherwise draws a small
+   grey box and lets a date field run past the edge; Android/desktop draw their own arrows) */
+.in select, .in input[type=date] { -webkit-appearance: none; -moz-appearance: none; appearance: none; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; background-color: #fff; color: var(--ink); border: 0; border-radius: calc(14 * var(--u)); padding: 0 calc(36 * var(--u)) 0 calc(42 * var(--u)); font-family: inherit; font-size: max(calc(13.5 * var(--u)), 16px); min-height: max(calc(30 * var(--u)), 42px); line-height: normal; display: block; text-align: left; }
+.in select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23444' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 14px center; background-size: 16px; cursor: pointer; }
+.in select::-ms-expand { display: none; }
+.in input[type=date]::-webkit-date-and-time-value { text-align: left; }
+.in input[type=date]::-webkit-calendar-picker-indicator { opacity: .55; cursor: pointer; }
+.in .ph { position: absolute; left: calc(42 * var(--u)); top: 50%; transform: translateY(-50%); color: #6e7686; font-size: max(calc(13.5 * var(--u)), 16px); pointer-events: none; white-space: nowrap; overflow: hidden; max-width: calc(100% - 80px); }
+.in.has .ph, .in:has(input[type=date]:focus) .ph { display: none; }
+.in input[type=date]:not(:focus):invalid, .in:not(.has) input[type=date]:not(:focus) { color: transparent; }
+.in:has(select) .ico { top: 50%; transform: translateY(-50%); }
+.enq .ck { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 8px; font-size: 13px; line-height: 1.4; opacity: .92; }
+.enq .ck input { width: 18px; height: 18px; flex: none; margin: 1px 0 0; accent-color: var(--gold); }
+.enq .ck label { position: static; width: auto; height: auto; overflow: visible; clip: auto; cursor: pointer; }
 .in ::placeholder { color: #6e7686; }
 .enq .err { color: #ffb4a8; font-weight: 600; font-size: 13.5px; min-height: 1px; margin-bottom: 8px; }
 .enq .b { width: 100%; min-height: max(calc(46 * var(--u)), 46px); font-size: calc(17 * var(--u)); border-radius: calc(14 * var(--u)); }
@@ -308,7 +322,8 @@ button { background: none; border: 0; cursor: pointer; }
   .enq h2 { font-size: calc(25 * var(--u)); }
   .enq .sb { font-size: calc(12.5 * var(--u)); margin-left: calc(54 * var(--u)); margin-bottom: calc(22 * var(--u)); }
   .in { margin-bottom: calc(14 * var(--u)); }
-  .in input, .in textarea { font-size: calc(14 * var(--u)); min-height: calc(36 * var(--u)); border-radius: calc(18 * var(--u)); }
+  .in input, .in textarea, .in select, .in input[type=date] { font-size: calc(14 * var(--u)); min-height: calc(36 * var(--u)); border-radius: calc(18 * var(--u)); }
+  .in .ph { font-size: calc(14 * var(--u)); }
   .in textarea { min-height: calc(84 * var(--u)); }
   .enq .b { min-height: calc(44 * var(--u)); font-size: calc(17 * var(--u)); }
   .fl { width: calc(54 * var(--u)); height: calc(54 * var(--u)); }

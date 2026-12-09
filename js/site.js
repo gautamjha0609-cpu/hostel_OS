@@ -16,6 +16,8 @@
 // on a bad connection, so no framework and no build step.
 (function () {
   'use strict';
+  // an empty date field shows its own hint (a date input has no placeholder on phones)
+  ['input', 'change'].forEach(function (ev) { document.addEventListener(ev, function (e) { if (e.target && e.target.id === 'e_date') e.target.parentNode.classList.toggle('has', !!e.target.value); }); });
   var q = new URLSearchParams(location.search);
   // Two ways in: the hostel's own address (sarvlekh.in/h/sunrise-boys-pg, rewritten to ?s=)
   // and the raw id, which is what local and demo use before a domain is connected.
@@ -110,6 +112,7 @@
     bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
     wash: '<rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><path d="M8 6h.01M11.5 6h.01"/>',
     spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
     drop: '<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',
     book: '<path d="M4 4h6a3 3 0 0 1 2 1 3 3 0 0 1 2-1h6v15h-6a3 3 0 0 0-2 1 3 3 0 0 0-2-1H4z"/><path d="M12 5v15"/>',
     park: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M9.5 17V8H13a2.5 2.5 0 0 1 0 5H9.5"/>',
@@ -348,13 +351,13 @@
         '<div style="display:none"><input id="e_hp" type="text" tabindex="-1" autocomplete="off" name="website"></div>' +
         '<div class="in"><label for="e_name">' + esc(T.yname) + ' *</label>' + ico('user') + '<input id="e_name" type="text" maxlength="80" autocomplete="name" required placeholder="' + esc(T.yname) + '"></div>' +
         '<div class="in"><label for="e_phone">' + esc(T.yphone) + ' *</label>' + ico('phone') + '<input id="e_phone" type="tel" inputmode="tel" maxlength="14" autocomplete="tel" required placeholder="10-digit mobile"></div>' +
-        '<div class="in"><label for="e_email">' + esc(T.yemail) + '</label>' + ico('user') + '<input id="e_email" type="email" maxlength="80" autocomplete="email" placeholder="name@example.com"></div>' +
+        '<div class="in"><label for="e_email">' + esc(T.yemail) + '</label>' + ico('mail') + '<input id="e_email" type="email" maxlength="80" autocomplete="email" placeholder="name@example.com"></div>' +
         '<div class="in"><label for="e_room">' + esc(T.yroom) + '</label>' + ico('home') + '<select id="e_room">' + roomOpts + '<option value="Any">Any / Not sure</option></select></div>' +
-        '<div class="in"><label for="e_date">' + esc(T.ydate) + '</label>' + ico('pin') + '<input id="e_date" type="date"></div>' +
+        '<div class="in"><label for="e_date">' + esc(T.ydate) + '</label>' + ico('pin') + '<input id="e_date" type="date" aria-label="' + esc(T.ydate) + '"><span class="ph" aria-hidden="true">' + esc(T.ydate) + '</span></div>' +
         '<div class="in"><label for="e_occ">' + esc(T.yocc) + '</label>' + ico('users') + '<input id="e_occ" type="number" min="1" max="10" value="1"></div>' +
         '<div class="in"><label for="e_budget">' + esc(T.ybudget) + '</label>' + ico('drop') + '<input id="e_budget" type="number" min="0" placeholder="e.g. 7000"></div>' +
         '<div class="in"><label for="e_msg">' + esc(T.ymsg) + '</label>' + ico('msg') + '<textarea id="e_msg" maxlength="500" placeholder="' + esc(T.ymsg) + '"></textarea></div>' +
-        '<div style="margin:8px 0;font-size:12px;display:flex;align-items:center;gap:6px"><input id="e_consent" type="checkbox" checked required> <label for="e_consent">' + esc(T.consent) + '</label></div>' +
+        '<div class="ck"><input id="e_consent" type="checkbox" checked required> <label for="e_consent">' + esc(T.consent) + '</label></div>' +
         '<div class="err" id="e_err"></div>' +
         '<button class="b gold" id="e_sub" type="submit">' + ico('plane') + '<span>' + esc(T.send) + '</span></button>' +
         '</form><div id="e_done" style="display:none;padding:16px;background:rgba(21,128,61,0.1);border-radius:12px;text-align:center"><p style="font-weight:bold;color:#15803d">' + esc(T.inqSent) + '</p><a class="b gold" id="e_wago" style="margin-top:10px;display:inline-flex" href="#" target="_blank" rel="noopener noreferrer">' + ico('chat') + '<span>' + esc(T.chatWa) + '</span></a></div></section>';
