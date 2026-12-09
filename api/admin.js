@@ -249,6 +249,11 @@ async function clearPaymentRows(filter) {
   for (const t of ['payment_refunds', 'payment_settlements', 'payment_transactions', 'payment_orders']) {
     await rest(t, `?${filter}`, { method: 'DELETE' });
   }
+  // rows that would otherwise outlive the hostel (no cascade: "set null" or no foreign key at all) - bank details,
+  // logs and payment history carry personal data, so they go with it
+  for (const t of ['owner_payment_accounts', 'payment_reconciliation_logs', 'police_verification_activity_logs', 'resident_payment_history']) {
+    await rest(t, `?${filter}`, { method: 'DELETE' }).catch(e => console.warn('[delete] ' + t + ':', e.message));
+  }
 }
 // logins whose every membership is inside what is being deleted (read BEFORE the delete: members cascade away with it)
 async function orphansAfter(filter, orgId, hostelId) {
