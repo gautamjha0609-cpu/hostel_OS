@@ -201,7 +201,9 @@ async function confirmOrder(orderId, source = 'verify') {
   const job = (async () => {
     const p = await getOrder(orderId);
     if (!p) throw new HttpError(404, 'Payment not found');
-    if (['paid', 'duplicate', 'failed', 'cancelled', 'expired'].includes(p.status) && source !== 'webhook') return { status: p.status, order_id: p.id, cached: true };
+    // only a paid (or expired) order is final: a failed / dropped attempt can be followed by a successful one on
+    // the same order (the resident retries in the UPI app), so those are asked about again
+    if (['paid', 'duplicate', 'expired'].includes(p.status) && source !== 'webhook') return { status: p.status, order_id: p.id, cached: true };
     const st = await gateway(p.gateway).fetchStatus(p.id);
     if (st.state === 'paid') return record(p, st, source);
     if (['failed', 'cancelled', 'expired'].includes(st.state)) {
@@ -233,8 +235,14 @@ async function onWebhook(body) {
   const p = await getOrder(w.orderId);
   if (!p) return { ok: false, message: 'Unknown onboarding order' };
   if (w.state !== 'paid') {
-    await rpc('onboarding_mark_order', { p_order: p.id, p_status: w.state === 'cancelled' ? 'cancelled' : 'failed', p_source: 'webhook', p_note: null });
-    return { ok: true, status: w.state };
+    // one attempt failed or was dropped; the order itself may still be paid (or already was, by another attempt):
+    // the gateway decides, the webhook alone does not
+    let gs = null;
+    try { gs = await g.fetchStatus(p.id); } catch (e) { /* gateway unreachable: fall back to the signed webhook */ }
+    if (gs && gs.state === 'paid') return { ok: true, ...(await record(p, gs, 'webhook')) };
+    if (gs && gs.state === 'pending') return { ok: true, status: 'pending', note: 'Attempt failed; the order can still be paid' };
+    await rpc('onboarding_mark_order', { p_order: p.id, p_status: (gs && gs.state) || (w.state === 'cancelled' ? 'cancelled' : 'failed'), p_source: 'webhook', p_note: null });
+    return { ok: true, status: (gs && gs.state) || w.state };
   }
   let st;
   try { st = await g.fetchStatus(p.id); } catch (e) { st = { state: 'paid', paymentId: w.paymentId, amount: w.amount, bankRef: w.bankRef, snapshot: { source: 'webhook' } }; }
@@ -336,6 +344,9 @@ async function reconcile({ limit = 25 } = {}) {
   const out = { checked: 0, paid: 0, closed: 0, mails: 0, errors: 0 };
   const old = new Date(Date.now() - 3 * 60e3).toISOString(), stale = new Date(Date.now() - 3 * 864e5).toISOString();
   const open = await rest('resident_onboarding_payments', `?status=in.(created,pending)&created_at=lt.${enc(old)}&order=created_at.asc&limit=${limit}&select=id,created_at`);
+  // a failed / dropped attempt from the last day may have been followed by a successful one on the same order
+  const retried = await rest('resident_onboarding_payments', `?status=in.(failed,cancelled)&created_at=gt.${enc(new Date(Date.now() - 864e5).toISOString())}&order=created_at.asc&limit=${limit}&select=id,created_at`).catch(() => []);
+  for (const p of retried) { try { const r = await confirmOrder(p.id, 'reconcile'); if (r.status === 'paid') out.paid++; } catch (e) { out.errors++; } }
   for (const p of open) {
     out.checked++;
     try {
