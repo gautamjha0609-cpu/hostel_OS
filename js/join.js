@@ -274,6 +274,8 @@
     };
     // the picked file opens in a panel on this page (no new browser tab, nothing typed is lost)
     function joinDocView(url, name, mime) {
+      // Android's browser cannot show a PDF inside the page: open it in its own tab there
+      if (!/^image\//.test(mime) && /Android/i.test(navigator.userAgent)) { window.open(url, '_blank', 'noopener'); return; }
       var root = document.createElement('div'); root.className = 'dv';
       root.innerHTML = '<div class="dv-bg"></div><div class="dv-c"><header><b></b><button type="button" class="dv-b dv-x" aria-label="' + (hi ? 'बंद करें' : 'Close') + '"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header><div class="dv-v"></div></div>';
       root.querySelector('b').textContent = name;
@@ -283,9 +285,10 @@
       document.body.appendChild(root);
     }
     // let the applicant look at what they picked before it is sent (cross-check the Aadhaar / photo)
+    // the police verification certificate gets the same card (photo or PDF)
     [].forEach.call(jf.querySelectorAll('input[type=file]'), function (inp) {
-      if (inp.id === 'j_priorcert') return;
-      var note = document.getElementById(inp.id.replace('j_doc', 'j_docv')), last = null;
+      var note = document.getElementById(inp.id === 'j_priorcert' ? 'j_certv' : inp.id.replace('j_doc', 'j_docv')), last = null;
+      if (!note) return;
       inp.addEventListener('change', function () {
         if (last) { URL.revokeObjectURL(last); last = null; }
         var f = inp.files && inp.files[0];
@@ -311,20 +314,6 @@
 
     var grel = document.getElementById('j_grel'), fw = document.getElementById('j_fatherw');
     if (grel && fw) grel.addEventListener('change', function () { fw.hidden = grel.value === 'father'; });
-    var certIn = document.getElementById('j_priorcert'), certV = document.getElementById('j_certv'), certUrl = null;
-    if (certIn) {
-      certIn.addEventListener('change', function () {
-        if (certUrl) { URL.revokeObjectURL(certUrl); certUrl = null; }
-        var f = certIn.files && certIn.files[0];
-        certV.textContent = '';
-        if (!f) return;
-        certUrl = URL.createObjectURL(f);
-        var ok = document.createElement('span'); ok.textContent = '\u2713 ' + (f.name || (hi ? 'फ़ाइल' : 'File')) + ' \u00b7 ';
-        var a = document.createElement('a'); a.href = certUrl; a.target = '_blank'; a.rel = 'noopener'; a.textContent = hi ? 'देखें' : 'View';
-        a.style.fontWeight = '600';
-        certV.appendChild(ok); certV.appendChild(a);
-      });
-    }
     [].forEach.call(jf.querySelectorAll('button[data-prior]'), function (bt) {
       bt.addEventListener('click', function () {
         var yes = bt.dataset.prior === 'yes';
