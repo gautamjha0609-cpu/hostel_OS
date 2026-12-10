@@ -396,57 +396,126 @@
         note: val('j_note'),
         pvDone: !!(done && done.checked), pvRefNo: val('j_pvrefno'), pvState: PV.state,
       };
-      err.textContent = ''; go.disabled = true; go.textContent = T.sending;
+      err.textContent = ''; lockForm(true); PROG.start(go);
       var send = CLOUD ? cloudSend(entry, go) : demoSend(entry);
-      send.then(function (out) { finish(entry, out); })
-        .catch(function (e) { err.textContent = e.message || T.fail; go.disabled = false; go.textContent = T.submit; });
+      send.then(function (out) { PROG.done(); setTimeout(function () { finish(entry, out); }, 250); })
+        .catch(function (e) { PROG.stop(); lockForm(false); err.textContent = e.message || T.fail; });
     };
   }
 
-  // Documents go up first so the application can point at them. One that fails to upload
-  // never blocks the registration — the owner can always ask for it again.
-  function cloudSend(entry, go) {
+  // Sending: the whole form is locked (nothing can be changed half-way) and the button fills as the bytes go up.
+  function lockForm(on) {
+    var jf = document.getElementById('jf'); if (!jf) return;
+    [].forEach.call(jf.querySelectorAll('input, select, textarea, button'), function (el) {
+      if (on) { if (!el.disabled) { el.disabled = true; el.setAttribute('data-locked', '1'); } }
+      else if (el.getAttribute('data-locked')) { el.disabled = false; el.removeAttribute('data-locked'); }
+    });
+    jf.style.opacity = on ? '.92' : '';
+    jf.setAttribute('aria-busy', on ? 'true' : 'false');
+  }
+  // The send button as a progress bar: 0-90 % follows the real upload, the last 10 % is the server saving it.
+  var PROG = (function () {
+    var btn = null, fill = null, label = null, pct = 0, timer = null, labelText = '';
+    function paint() { if (fill) fill.style.width = pct.toFixed(1) + '%'; if (label) label.textContent = labelText + ' ' + Math.round(pct) + '%'; }
+    return {
+      start: function (b) {
+        btn = b; pct = 0; labelText = T.sending;
+        btn.disabled = true; btn.style.position = 'relative'; btn.style.overflow = 'hidden';
+        btn.innerHTML = '<span aria-hidden="true" style="position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,255,255,.28);transition:width .35s ease"></span><span style="position:relative"></span>';
+        fill = btn.firstChild; label = btn.lastChild; paint();
+      },
+      set: function (p, text) { if (text) labelText = text; pct = Math.max(pct, Math.min(100, p)); paint(); },
+      // waiting for the server: creep towards 98 % so it never looks stuck
+      wait: function (text) { if (text) labelText = text; clearInterval(timer); timer = setInterval(function () { if (pct < 98) { pct += (98 - pct) * 0.08; paint(); } }, 200); },
+      done: function () { clearInterval(timer); labelText = T.sending; pct = 100; paint(); },
+      stop: function () { clearInterval(timer); if (btn) { btn.disabled = false; btn.textContent = T.submit; } btn = fill = label = null; },
+    };
+  })();
+  // PUT with upload progress (fetch cannot report it): resolves true when stored
+  function putFile(url, blob, mime, onBytes) {
+    return new Promise(function (res) {
+      try {
+        var x = new XMLHttpRequest();
+        x.open('PUT', url, true);
+        x.setRequestHeader('Content-Type', mime); x.setRequestHeader('x-upsert', 'false'); x.setRequestHeader('apikey', CFG.SUPABASE_ANON_KEY);
+        if (x.upload) x.upload.onprogress = function (e) { if (e.lengthComputable) onBytes(e.loaded); };
+        x.onload = function () { onBytes(blob.size); res(x.status >= 200 && x.status < 300); };
+        x.onerror = x.ontimeout = function () { res(false); };
+        x.timeout = 60000;
+        x.send(blob);
+      } catch (e) { res(false); }
+    });
+  }
+  // Documents go up first so the application can point at them - all at once (3 at a time), not one after another.
+  function cloudSend(entry) {
     var picks = [];
     [].forEach.call(document.querySelectorAll('#jf input[type=file]:not(#j_priorcert)'), function (el) {
       if (el.files && el.files[0]) picks.push({ label: el.dataset.label || 'Document', file: el.files[0] });
     });
-    if (picks.length) go.textContent = T.uploading;
-    var chain = Promise.resolve([]);
     FAILED = [];
-    picks.forEach(function (p) {
-      chain = chain.then(function (acc) {
-        var sig = p.file.name + '|' + p.file.size + '|' + p.file.lastModified, done = UPLOADED[p.label];
-        if (done && done.sig === sig) { acc.push({ type: p.label, path: done.path }); return acc; }   // same photo, already uploaded
-        var isPhoto = /photo|avatar|face/i.test(p.label);
-        return compress(p.file, isPhoto ? 360 : 1100, 0.62).then(function (blob) {
-          if (!blob) { FAILED.push(p.label); return acc; }
-          var mime = blob.type || 'image/jpeg';
-          return api({ action: 'doc', app: APP, label: p.label, mime: mime, size: blob.size })
-            .then(function (s) {
-              return fetch(s.url, { method: 'PUT', headers: { 'Content-Type': mime, 'x-upsert': 'false', apikey: CFG.SUPABASE_ANON_KEY }, body: blob })
-                .then(function (r) { if (r.ok) { acc.push({ type: p.label, path: s.path }); UPLOADED[p.label] = { sig: sig, path: s.path }; } else FAILED.push(p.label); return acc; });
-            })
-            .catch(function () { FAILED.push(p.label); return acc; });
-        });
-      });
+    PROG.set(2, picks.length ? T.uploading : T.sending);
+    // 1) shrink every photo at the same time (and the certificate)
+    var jobs = picks.map(function (p) {
+      var sig = p.file.name + '|' + p.file.size + '|' + p.file.lastModified, done = UPLOADED[p.label];
+      if (done && done.sig === sig) return Promise.resolve({ p: p, path: done.path });   // same photo, already uploaded
+      var isPhoto = /photo|avatar|face/i.test(p.label);
+      return compress(p.file, isPhoto ? 360 : 1100, 0.62).then(function (blob) { return { p: p, sig: sig, blob: blob }; }, function () { return { p: p, sig: sig, blob: null }; });
     });
-    return chain.then(function (docs) {
-      // documents are compulsory, so one that did not upload stops the submission (no half-registered applicant)
-      if (FAILED.length) throw new Error((hi ? 'ये दस्तावेज़ अपलोड नहीं हो सके, दोबारा कोशिश करें: ' : 'These documents could not be uploaded - please try again: ') + FAILED.join(', '));
-      entry.docs = docs;
-      if (!PRIOR) { go.textContent = T.sending; return api({ action: 'submit', app: APP, entry: entry }); }
-      // the certificate goes up last; the server checks its real type again before saving anything
-      return prepCert(PRIOR.file).then(function (c) {
-        return api({ action: 'doc', kind: 'prior_certificate', app: APP, mime: c.mime, size: c.blob.size }).then(function (s) {
-          return fetch(s.url, { method: 'PUT', headers: { 'Content-Type': c.mime, 'x-upsert': 'false', apikey: CFG.SUPABASE_ANON_KEY }, body: c.blob })
-            .then(function (r) { if (!r.ok) throw new Error(F.needCert); entry.priorPv = { yes: true, refNo: PRIOR.ref, path: s.path, mime: c.mime }; go.textContent = T.sending; return api({ action: 'submit', app: APP, entry: entry }); });
-        });
+    var certJob = PRIOR ? prepCert(PRIOR.file) : Promise.resolve(null);
+    return Promise.all([Promise.all(jobs), certJob]).then(function (ready) {
+      var items = ready[0], cert = ready[1];
+      var total = 0, sent = {};
+      items.forEach(function (it) { if (it.blob) total += it.blob.size; });
+      if (cert) total += cert.blob.size;
+      var tick = function (key, bytes) { sent[key] = bytes; var n = 0; for (var k in sent) n += sent[k]; PROG.set(total ? 5 + 85 * n / total : 90); };
+      PROG.set(5);
+      var docs = [], queue = items.slice(), running = 0;
+      // 2) upload, 3 at a time
+      var uploadOne = function (it, i) {
+        if (it.path) { docs.push({ type: it.p.label, path: it.path }); return Promise.resolve(); }
+        if (!it.blob) { FAILED.push(it.p.label); return Promise.resolve(); }
+        var mime = it.blob.type || 'image/jpeg';
+        return api({ action: 'doc', app: APP, label: it.p.label, mime: mime, size: it.blob.size })
+          .then(function (s) {
+            return putFile(s.url, it.blob, mime, function (b) { tick('d' + i, b); }).then(function (ok) {
+              if (ok) { docs.push({ type: it.p.label, path: s.path }); UPLOADED[it.p.label] = { sig: it.sig, path: s.path }; } else FAILED.push(it.p.label);
+            });
+          })
+          .catch(function () { FAILED.push(it.p.label); });
+      };
+      var pool = new Promise(function (resolve) {
+        var idx = 0;
+        var next = function () {
+          if (idx >= items.length && running === 0) return resolve();
+          while (running < 3 && idx < items.length) {
+            var i = idx++; running++;
+            uploadOne(items[i], i).then(function () { running--; next(); });
+          }
+        };
+        next();
+      });
+      var certUp = cert ? api({ action: 'doc', kind: 'prior_certificate', app: APP, mime: cert.mime, size: cert.blob.size }).then(function (s) {
+        return putFile(s.url, cert.blob, cert.mime, function (b) { tick('cert', b); }).then(function (ok) { if (!ok) throw new Error(F.needCert); return s.path; });
+      }) : Promise.resolve(null);
+      return Promise.all([pool, certUp]).then(function (r) {
+        // documents are compulsory, so one that did not upload stops the submission (no half-registered applicant)
+        if (FAILED.length) throw new Error((hi ? 'ये दस्तावेज़ अपलोड नहीं हो सके, दोबारा कोशिश करें: ' : 'These documents could not be uploaded - please try again: ') + FAILED.join(', '));
+        // keep the documents in the order of the form
+        var order = picks.map(function (p) { return p.label; });
+        entry.docs = docs.sort(function (a, b) { return order.indexOf(a.type) - order.indexOf(b.type); });
+        if (cert && r[1]) entry.priorPv = { yes: true, refNo: PRIOR.ref, path: r[1], mime: cert.mime };
+        PROG.set(90); PROG.wait(T.sending);
+        return api({ action: 'submit', app: APP, entry: entry });
       });
     });
   }
   function demoSend(entry) {
     // demo: no server, but the certificate rules are the same (type, real bytes, size)
     if (PRIOR) return prepCert(PRIOR.file).then(function () { entry.pvRefNo = PRIOR.ref; entry.pvDone = true; PRIOR = null; return demoSend(entry); });
+    PROG.set(40, T.uploading);
+    return new Promise(function (r) { setTimeout(r, 500); }).then(function () { PROG.set(90); return demoSave(entry); });
+  }
+  function demoSave(entry) {
     try {
       var k = 'hostelos.demo.signups', list = JSON.parse(localStorage.getItem(k) || '[]');
       list.push(Object.assign({ h: H, at: new Date().toISOString() }, entry));
