@@ -5421,6 +5421,38 @@ function matchUtrClaims(rows, claims) {
     else if (hits.length) out.amountDiff.push({ claim: c, row: hits[0].r });
     else out.notFound.push({ claim: c });
   }
+  // Wrong UTR - flagged only when certain, never approved:
+  //  1. it cannot be a UPI UTR at all (a UPI UTR / RRN is always 12 digits; "T2412..." is PhonePe's own id, etc.)
+  //  2. a typing slip: an unclaimed credit of the SAME amount whose 12-digit UTR differs by one digit or two
+  //     swapped neighbours - and it is the only such credit, so there is no doubt which payment it is
+  out.wrongUtr = [];
+  const twelve = s => /^\d{12}$/.test(s);
+  const rowUtrs = r => [...new Set([String(r.ref || ''), ...(String(r.narration || '') + ' ' + String(r.raw || '')).match(/\d{12}/g) || []].filter(twelve))];
+  const claimedUtrs = new Set((claims || []).map(c => String(c.utr || '').toUpperCase().replace(/\s/g, '')));
+  const near = (a, b) => {
+    if (a.length !== b.length || a === b) return false;
+    const diff = []; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff.push(i);
+    if (diff.length === 1) return true;   // one digit mistyped
+    return false;
+  };
+  const swapped = (a, b) => { if (a.length !== b.length) return false; const d = []; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d.push(i); return d.length === 2 && d[1] === d[0] + 1 && a[d[0]] === b[d[1]] && a[d[1]] === b[d[0]]; };
+  out.notFound = out.notFound.filter(x => {
+    const u = String(x.claim.utr || '').toUpperCase().replace(/\s/g, '');
+    if (!twelve(u)) {
+      out.wrongUtr.push({ claim: x.claim, reason: /^T\d/.test(u) ? 'This is the UPI app\'s own transaction ID (starts with T), not the 12-digit UTR' : 'Not a UPI UTR - a UPI UTR is always 12 digits' });
+      return false;
+    }
+    const cands = [];
+    credits.forEach((r, i) => {
+      if (used.has(i) || Math.abs(+r.amount - +x.claim.amount) >= 0.01) return;
+      for (const ru of rowUtrs(r)) if (!claimedUtrs.has(ru) && (near(u, ru) || swapped(u, ru))) { cands.push({ r, i, ru }); break; }
+    });
+    if (cands.length === 1) {
+      out.wrongUtr.push({ claim: x.claim, row: cands[0].r, suggested: cands[0].ru, reason: `Typing mistake: the statement has ${cands[0].ru} for the same amount` });
+      return false;
+    }
+    return true;
+  });
   out.credits = credits.length;
   return out;
 }

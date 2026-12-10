@@ -720,19 +720,22 @@ async function upiReco(file) {
   const box = (n, lbl, cls) => `<div class="stm-c ${cls}"><b>${n}</b><span>${esc(t(lbl))}</span></div>`;
   sheet(t('Statement check'), `<div class="stm-p">
       <div class="stm-h">${esc(file.name)} <span class="muted xs">· ${esc(t('{n} credits, heading on line {l}', { n: m.credits, l: meta.headerRow || 1 }))}</span></div>
-      <div class="stm-g">${box(m.matched.length, 'Received (UTR + amount match)', 'ok')}${box(m.amountDiff.length, 'UTR found, amount differs', 'warn')}${box(m.notFound.length, 'Not in this statement', 'bad')}</div>
+      <div class="stm-g">${box(m.matched.length, 'Received (UTR + amount match)', 'ok')}${box(m.amountDiff.length, 'UTR found, amount differs', 'warn')}${box(m.wrongUtr.length, 'Wrong UTR (certain)', 'warn')}${box(m.notFound.length, 'Not in this statement', 'bad')}</div>
       ${open.length ? '' : `<div class="note">${esc(t('There is no UTR waiting for approval.'))}</div>`}
       ${m.matched.length ? `<div class="stm-t">${esc(t('Received - ready to approve'))}</div>${m.matched.map(x => line(x)).join('')}` : ''}
       ${m.amountDiff.length ? `<div class="stm-t">${esc(t('Check these yourself - the amount is different'))}</div>${m.amountDiff.map(x => line(x, `${esc(t('statement'))} ${inr(x.row.amount)}`)).join('')}` : ''}
+      ${m.wrongUtr.length ? `<div class="stm-t">${esc(t('Wrong UTR entered - check and decide yourself'))}</div>${m.wrongUtr.map(x => line(x, esc(t(x.reason)))).join('')}` : ''}
       ${m.notFound.length ? `<div class="stm-t">${esc(t('Not found in this statement'))}</div>${m.notFound.slice(0, 8).map(x => line(x)).join('')}${m.notFound.length > 8 ? `<div class="muted xs">+${m.notFound.length - 8} ${esc(t('more - in the Excel'))}</div>` : ''}` : ''}
     </div>`,
-    { foot: `${m.notFound.length + m.amountDiff.length ? btn('Download not-received (Excel)', 'onbupimiss', '', '', 'download') : ''}<span class="sp"></span>${m.matched.length ? btn(t('Approve all {n}', { n: m.matched.length }), 'onbupiall', '', 'primary', 'check') : btn('Close', 'close')}` });
+    { foot: `${m.notFound.length + m.amountDiff.length + m.wrongUtr.length ? btn('Download not-received (Excel)', 'onbupimiss', '', '', 'download') : ''}<span class="sp"></span>${m.matched.length ? btn(t('Approve all {n}', { n: m.matched.length }), 'onbupiall', '', 'primary', 'check') : btn('Close', 'close')}` });
 }
 // the ones the statement does not show (and those whose amount differs), with the hostel
 A.onbupimiss = () => wfRun(async () => {
   const r = ui.upiReco; if (!r) return;
-  const list = [...r.m.amountDiff.map(x => ({ ...x.claim, _why: `UTR found, amount in statement Rs. ${x.row.amount}`, _stmt: x.row.amount })), ...r.m.notFound.map(x => ({ ...x.claim, _why: 'Not found in the statement' }))];
-  await upiXlsx(`UPI not received ${today()}.xlsx`, 'Not received', list, { head: ['Statement check', 'Amount in statement'], widths: [34, 16], cells: x => [{ v: x._why, s: 'bad' }, x._stmt != null ? { v: x._stmt, s: 'tdM' } : { v: '', s: 'td' }] });
+  const list = [...r.m.wrongUtr.map(x => ({ ...x.claim, _why: 'Wrong UTR: ' + x.reason, _stmt: x.row ? x.row.amount : null, _sugg: x.suggested || '' })),
+    ...r.m.amountDiff.map(x => ({ ...x.claim, _why: `UTR found, amount in statement Rs. ${x.row.amount}`, _stmt: x.row.amount })), ...r.m.notFound.map(x => ({ ...x.claim, _why: 'Not found in the statement' }))];
+  await upiXlsx(`UPI not received ${today()}.xlsx`, 'Not received', list, { head: ['Statement check', 'Amount in statement', 'Correct UTR in statement'], widths: [44, 16, 20],
+    cells: x => [{ v: x._why, s: 'bad' }, x._stmt != null ? { v: x._stmt, s: 'tdM' } : { v: '', s: 'td' }, { v: x._sugg || '', s: 'td' }] });
 });
 // approve every payment the statement confirms; one at a time (each sends the resident's e-mail)
 A.onbupiall = async el => {
