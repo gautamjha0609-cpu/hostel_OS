@@ -606,12 +606,13 @@ const SETTINGS_PAGES = {
         { name: 'noticeDaysRequired', label: 'Mandatory notice period (days)', type: 'number', min: 0, max: 90, value: cout.noticeDaysRequired ?? 30, required: true },
         { name: 'shortfallPenalty', label: 'Deduct notice shortfall fee from deposit', type: 'checkbox', value: cout.shortfallPenalty !== false, full: true, showIf: v => v.noticeDaysRequired > 0 },
         { name: 'shortfallMode', label: 'The fee is', type: 'select', full: true, value: cout.shortfallMode || 'rent', showIf: v => v.noticeDaysRequired > 0 && v.shortfallPenalty,
-          options: [{ v: 'rent', l: t('Rent of the missing days') }, { v: 'per_day', l: t('₹ for each missing day') }, { v: 'flat', l: t('One fixed amount') }] },
-        { name: 'shortfallAmount', label: 'Fee amount (₹)', type: 'number', full: true, min: 0, max: 1000000, value: cout.shortfallAmount || '', showIf: v => v.noticeDaysRequired > 0 && v.shortfallPenalty && v.shortfallMode && v.shortfallMode !== 'rent',
+          options: [{ v: 'rent', l: t('Rent of the missing days') }, { v: 'per_day', l: t('₹ for each missing day') }, { v: 'flat', l: t('One fixed amount') }, { v: 'deposit', l: t('Whole deposit kept (not refunded)') }],
+          info: t('Whole deposit kept: if the notice is short, none of the security deposit is returned. Unpaid rent and other dues are still collected on top.') },
+        { name: 'shortfallAmount', label: 'Fee amount (₹)', type: 'number', full: true, min: 0, max: 1000000, value: cout.shortfallAmount || '', showIf: v => v.noticeDaysRequired > 0 && v.shortfallPenalty && v.shortfallMode && v.shortfallMode !== 'rent' && v.shortfallMode !== 'deposit',
           info: t('Per missing day, or the one amount charged when the notice is short.') },
         { name: 'roomInspection', label: 'Require room inspection before refund', type: 'checkbox', value: cout.roomInspection !== false, full: true }
       ], v => {
-        if (v.noticeDaysRequired > 0 && v.shortfallPenalty && v.shortfallMode && v.shortfallMode !== 'rent' && !(+v.shortfallAmount > 0)) return 'Enter the fee amount';
+        if (v.noticeDaysRequired > 0 && v.shortfallPenalty && v.shortfallMode && !['rent', 'deposit'].includes(v.shortfallMode) && !(+v.shortfallAmount > 0)) return 'Enter the fee amount';
         return {
         checkin: { ...S().checkin, requireApproval: v.requireApproval, requireDocs: v.requireDocs, minDepositRequired: v.minDepositRequired, requireAgreement: v.requireAgreement },
         checkout: { ...S().checkout, noticeDaysRequired: isNaN(v.noticeDaysRequired) ? 30 : v.noticeDaysRequired, shortfallPenalty: v.shortfallPenalty, shortfallMode: v.shortfallMode || 'rent', shortfallAmount: +v.shortfallAmount || 0, roomInspection: v.roomInspection }

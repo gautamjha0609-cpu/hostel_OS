@@ -332,7 +332,7 @@ const DEFAULT_SETTINGS = {
   checkout: {
     noticeDaysRequired: 30,
     shortfallPenalty: true,
-    shortfallMode: 'rent',   // 'rent' = rent of the missing days | 'per_day' = shortfallAmount per missing day | 'flat' = shortfallAmount once
+    shortfallMode: 'rent',   // 'rent' = rent of the missing days | 'per_day' = shortfallAmount per missing day | 'flat' = shortfallAmount once | 'deposit' = the whole refundable deposit is kept
     shortfallAmount: 0,
     requireApproval: false,
     scanRole: 'both', // 'both' | 'staff_only' | 'resident_only'
@@ -2097,6 +2097,8 @@ function calcSettlement({ resId, checkoutDate = today(), deductions = 0, noticeD
     const amt = Math.max(0, +checkoutCfg.shortfallAmount || 0);
     if (checkoutCfg.shortfallMode === 'per_day') shortfallFee = round2(amt * shortfallDays);
     else if (checkoutCfg.shortfallMode === 'flat') shortfallFee = shortfallDays > 0 ? round2(amt) : 0;
+    // short notice forfeits the deposit: all of the refundable deposit is kept (dues are still owed on top)
+    else if (checkoutCfg.shortfallMode === 'deposit') shortfallFee = shortfallDays > 0 ? refundableDeposit : 0;
   }
 
   // Calculate final electricity consumption if reading is provided
