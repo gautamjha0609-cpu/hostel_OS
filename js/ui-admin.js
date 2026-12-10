@@ -597,7 +597,7 @@ function loginFollow(v, form, changed) {
     const ph = phone10(v.phone) || '';
     if (!pw.dataset.touched) pw.value = ph;
     if (!u.dataset.touched) {
-      const hSlug = slug((admHostel(form.dataset?.h || '') || Store.hostel() || {}).name || 'hostel').slice(0, 18).replace(/\.+$/, '') || 'hostel';
+      const hSlug = loginCodeOf(admHostel(form.dataset?.h || '') || Store.hostel() || {}, 18);
       u.value = v.role === 'owner' ? ph : (ph ? `${ph}.${hSlug}` : slug(v.full_name || ''));
     }
   } else if (changed === 'full_name' && !u.dataset.touched && !v.phone) {

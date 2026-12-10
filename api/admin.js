@@ -326,9 +326,11 @@ const actions = {
         if (b.role === 'owner') {
           b.username = cleanP;
         } else if (hostel_id) {
-          const [h] = await rest('hostels', `?id=eq.${hostel_id}&select=name`);
+          const [h] = await rest('hostels', `?id=eq.${hostel_id}&select=name,settings`);
           if (h && h.name) {
-            const hSlug = slug(h.name).slice(0, 6).replace(/\.+$/, '') || 'hostel';
+            // the hostel's "Short name for user IDs" (Settings > Property), else from the name as before
+            const raw = String((h.settings || {}).loginCode || '').trim(), own = raw ? slug(raw).replace(/\./g, '').slice(0, 15) : '';
+            const hSlug = own || slug(h.name).slice(0, 6).replace(/\.+$/, '') || 'hostel';
             b.username = `${cleanP}.${hSlug}`;
           }
         }

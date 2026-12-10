@@ -355,7 +355,9 @@ const SETTINGS_PAGES = {
   property: () => {
     const h = Store.hostel(), p = S().pay, floors = [...new Set(rooms().map(x => x.floor).filter(Boolean))], fUpi = p.floorUpi || {};
     return `${head('Property & UPI Payments')}${settingsForm('property', [
-      { name: 'name', label: 'Hostel / PG name', value: h.name, required: true, plain: true },
+      { name: 'name', label: 'Hostel / PG name', value: h.name, required: true, plain: true, hint: t('The full name. It is shown in every message, bill and receipt.') },
+      { name: 'loginCode', label: 'Short name for user IDs', value: (h.settings || {}).loginCode || loginCodeOf(h), maxlength: 15, pattern: /^[a-z0-9]{2,15}$/, placeholder: 'shyam',
+        hint: t('Logins look like 9876543210.{c}. Small letters and numbers only. Only new logins use it; existing user IDs stay as they are.', { c: (h.settings || {}).loginCode || loginCodeOf(h) }) },
       { name: 'phone', label: 'Owner mobile (shown to residents)', type: 'tel', value: p.phone },
       { name: 'address', label: 'Property address', value: h.address, full: true },
       { name: 'email', label: 'Owner e-mail', type: 'email', value: p.email || '', placeholder: 'you@example.com', info: t('Checkout reports and other notices are e-mailed here.') },
@@ -374,7 +376,7 @@ const SETTINGS_PAGES = {
         h.name = v.name; h.address = v.address;
         Backend.saveHostel(h.id, { name: v.name, address: v.address }).catch(e => toast(e.message, 'bad'));
       }
-      return { pay: { upiId: v.upiId, payee: v.payee, phone: phone10(v.phone), bank: v.bank, email: String(v.email || '').trim(), multi: !!v.multi, elecUpi: v.multi ? String(v.elecUpi || '').trim() : '' } };
+      return { loginCode: String(v.loginCode || '').trim().toLowerCase(), pay: { upiId: v.upiId, payee: v.payee, phone: phone10(v.phone), bank: v.bank, email: String(v.email || '').trim(), multi: !!v.multi, elecUpi: v.multi ? String(v.elecUpi || '').trim() : '' } };
     }, p.upiId ? `<a class="btn" href="${esc(payLink(1, 'Test'))}" target="_blank" rel="noopener">${ico('qr', 'sm')} ${esc(t('Test pay link'))}</a>` : '')}
     ${upiPlanCard()}
     ${orgEnabled('cashfree') ? `    <div class="card" style="margin-top:16px">
@@ -1297,7 +1299,7 @@ A.adduser = () => formModal({
     const h = Store.hostel();
     if (v.existing) { if (!v.username) return 'Enter their user ID'; await Backend.admin('add_member', { username: v.username, org_id: h.org_id, hostel_id: h.id, role: v.role, perms: v.perms, block: v.block }); toast('Access added'); }
     else {
-      const hSlug = slug((h && h.name) || 'hostel').slice(0, 6).replace(/\.+$/, '') || 'hostel';
+      const hSlug = loginCodeOf(h);
       const ph = phone10(v.phone);
       const wantUser = ph && ph.length === 10 ? (v.role === 'owner' ? ph : `${ph}.${hSlug}`) : undefined;
       const u = await Backend.admin('create_user', { full_name: v.full_name, phone: v.phone, username: wantUser, org_id: h.org_id, hostel_id: h.id, role: v.role, perms: v.perms, block: v.block });

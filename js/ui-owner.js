@@ -787,7 +787,7 @@ A.checkin = (el, opts = {}) => {
       const rRent = v.rent != null && !isNaN(v.rent) ? +v.rent : 0;
       const cCalc = calcCheckInRent({ checkInDate: v.checkIn || today(), monthlyRent: rRent });
       const depAmt = v.deposit != null && !isNaN(v.deposit) ? +v.deposit : 0;
-      const hSlug = slug((Store.hostel() || {}).name || 'hostel').slice(0, 6).replace(/\.+$/, '') || 'hostel';
+      const hSlug = loginCodeOf(Store.hostel());
       const depFee = depAmt > 0 ? Math.min(depAmt, Math.max(0, +S().deposit.nonRefundable || 0)) : 0;
       const uPreview = phone10(v.phone) ? `${phone10(v.phone)}.${hSlug}` : slug(v.name);
       return `<div style="font-size:12px;line-height:1.4"><b>${esc(t('Login'))}:</b> ${esc(uPreview)} / ${esc(phone10(v.phone) || '—')}<br><b>${esc(t('First Rent'))}:</b> ${inr(cCalc.amount)} (${cCalc.occupiedDays}/${cCalc.totalDays} ${esc(t('days'))} · ${inr(cCalc.dailyRate)}/${esc(t('day'))}) + ${inr(depAmt)} ${esc(t('deposit'))}${depFee > 0 ? `<br><b>${esc(t('Non-refundable fee'))}:</b> ${inr(depFee)} <span class="mute">(${esc(t('part of the deposit, kept at checkout'))})</span>` : ''}<br><small class="mute">${esc(cCalc.formula)}</small></div>`;
@@ -863,7 +863,7 @@ A.checkin = (el, opts = {}) => {
 };
 async function createResidentLogin(r) {
   const h = Store.hostel();
-  const hSlug = slug((h && h.name) || 'hostel').slice(0, 6).replace(/\.+$/, '') || 'hostel';
+  const hSlug = loginCodeOf(h);
   const ph = phone10(r.phone);
   const wantUser = ph && ph.length === 10 ? `${ph}.${hSlug}` : undefined;
   const u = await Backend.admin('create_user', { full_name: r.name, phone: r.phone, username: wantUser, org_id: h.org_id, hostel_id: h.id, role: 'resident', ref_id: r.id });

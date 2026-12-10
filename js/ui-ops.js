@@ -888,7 +888,7 @@ function staffForm(x) {
       if (files.length) uploadDocs('staff', rec.id, files);
       if (v.login) {
         const h = Store.hostel();
-        const hSlug = slug((h && h.name) || 'hostel').slice(0, 18).replace(/\.+$/, '') || 'hostel';
+        const hSlug = loginCodeOf(h, 18);
         const ph = phone10(rec.phone);
         const wantUser = ph && ph.length === 10 ? `${ph}.${hSlug}` : undefined;
         try {
