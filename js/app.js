@@ -310,6 +310,9 @@ function renderLogin(err) {
       <div class="caps" id="caps" role="status">${esc(t('Caps Lock is on.'))}</div>
       <div class="ferr" id="lerr">${esc(err || '')}</div>
       <button class="lbtn" type="submit">${esc(t('Log in'))}</button>
+      <div class="lsup" style="margin-top:16px;text-align:center;font-size:13px;line-height:1.7;color:var(--muted,#64748b)">${esc(t('Need help? Write to us'))}<br>
+        <a href="mailto:connect@sarvlekh.in" style="font-weight:600;color:var(--acc,#1f5c3d);text-decoration:none;word-break:break-all">connect@sarvlekh.in</a><br>
+        <a href="mailto:chiragjain.ck04@gmail.com" style="font-weight:600;color:var(--acc,#1f5c3d);text-decoration:none;word-break:break-all">chiragjain.ck04@gmail.com</a></div>
     </form>
     ${CLOUD ? '' : `<div class="demo">${group('Demo logins — tap to try', [
       ['9876500001', '9876500001', 'Owner (Sunrise Boys PG)', 'building'],
