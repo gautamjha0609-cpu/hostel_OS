@@ -200,14 +200,28 @@ A.orgstatus = el => { const o = adm.data.orgs.find(x => x.id === el.dataset.id),
 const paidTillAfter = (o, years) => { const base = o.paid_till && o.paid_till > today() ? o.paid_till : today(); const d = parse(base); d.setFullYear(d.getFullYear() + (Math.min(5, Math.max(1, Math.round(years))) || 1)); return iso(d); };
 A.orgpaid = el => { const o = adm.data.orgs.find(x => x.id === el.dataset.id); formModal({ title: 'Record client payment', fields: [{ name: 'years', label: 'Years paid', type: 'number', min: 1, max: 5, value: 1 }], note: t('Adds to the date the client has already paid till. To correct a wrong date, use Edit.'), preview: v => (v.years >= 1 && v.years <= 5 ? `<div class="note">${esc(t('Paid till {d}', { d: fmtDate(paidTillAfter(o, v.years)) }))}</div>` : `<div class="note">${esc(t('Enter 1 to 5 years.'))}</div>`), onSubmit: async v => { if (!Number.isInteger(v.years)) return t('Enter whole years, 1 to 5.'); const pt = paidTillAfter(o, v.years); await Backend.update('orgs', o.id, { paid_till: pt }); o.paid_till = pt; toast(t('Paid till {d}', { d: fmtDate(pt) })); } }); };
 A.delorg = el => { const o = adm.data.orgs.find(x => x.id === el.dataset.id); formModal({ title: 'Delete client', submit: 'Delete forever', note: t('This deletes {n}, all their hostels, ALL data and their logins (the user IDs become free again). It cannot be undone. Download backups first.', { n: o.name }), fields: [{ name: 'confirm', label: 'Type the client name to confirm', required: true }], onSubmit: async v => { if (v.confirm.trim() !== o.name) return 'Name does not match'; await Backend.remove('orgs', o.id); adm.data = null; closeModal(); go('admin'); toast('Client deleted'); return false; } }); };
+// Two hostels may not share the short name in their user IDs: a resident in both would get the same login ID.
+const loginCodeTaken = (code, exceptId) => (adm.data.hostels || []).some(h => h.id !== exceptId && loginCodeOf(h) === code);
+const LOGIN_CODE_FIELD = (h, cur) => ({ name: 'loginCode', label: 'Short name for user IDs', value: cur, maxlength: 15, pattern: /^[a-z0-9]{2,15}$/, placeholder: 'sks6', full: true,
+  hint: t('Logins look like 9876543210.{c}. Small letters and numbers (2-15). Only new logins use it; existing user IDs stay as they are.', { c: cur || 'sks6' }) });
 // One client cannot have two hostels with the same name (case and spacing do not make a new name).
 const sameHostelName = (orgId, name, exceptId) => { const k = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(); return (adm.data.hostels || []).some(h => h.org_id === orgId && h.id !== exceptId && k(h.name) === k(name)); };
-A.addhostel = el => formModal({ title: 'Add hostel', fields: [{ name: 'name', label: 'Hostel / PG name', required: true, plain: true }, { name: 'city', label: 'City' }, { name: 'address', label: 'Address', full: true }, ...geoFields(), { name: 'warden_phone', label: 'Warden contact number', type: 'tel', maxlength: 10, placeholder: '10-digit mobile' }], onSubmit: async v => { if (sameHostelName(el.dataset.org, v.name)) return t('This client already has a hostel called "{n}". Use a different name.', { n: v.name }); await Backend.insert('hostels', { org_id: el.dataset.org, ...v, lat: coordNum(v.lat), lng: coordNum(v.lng), warden_phone: phone10(v.warden_phone) || null, status: 'active', settings: {} }); adm.data = null; toast('Hostel added'); } });
+A.addhostel = el => formModal({ title: 'Add hostel', fields: [{ name: 'name', label: 'Hostel / PG name', required: true, plain: true, hint: t('Shown in every message, bill and receipt.') }, { ...LOGIN_CODE_FIELD(null, ''), required: true }, { name: 'city', label: 'City' }, { name: 'address', label: 'Address', full: true }, ...geoFields(), { name: 'warden_phone', label: 'Warden contact number', type: 'tel', maxlength: 10, placeholder: '10-digit mobile' }],
+  onChange: (v, form) => { const f = form && form.elements && form.elements.loginCode; if (f && !f.dataset.touched && v.name) f.value = loginCodeOf({ name: v.name }); if (f && !f.dataset.wired) { f.dataset.wired = '1'; f.addEventListener('input', () => { f.dataset.touched = '1'; }); } },
+  onSubmit: async v => {
+    if (sameHostelName(el.dataset.org, v.name)) return t('This client already has a hostel called "{n}". Use a different name.', { n: v.name });
+    const code = loginCodeClean(v.loginCode) || loginCodeOf({ name: v.name });
+    if (loginCodeTaken(code)) return t('Another hostel already uses "{c}" in its user IDs. Choose a different short name, for example {c}2.', { c: code });
+    const { loginCode, ...rest } = v;
+    await Backend.insert('hostels', { org_id: el.dataset.org, ...rest, lat: coordNum(v.lat), lng: coordNum(v.lng), warden_phone: phone10(v.warden_phone) || null, status: 'active', settings: { loginCode: code } });
+    adm.data = null; toast('Hostel added');
+  } });
 // Only the four columns a browser is allowed to PATCH on a hostel. Status is the platform
 // admin's and has its own switch on the console, through set_hostel_admin.
 A.edithostel = el => { const h = admHostel(el.dataset.id); if (!h) return; formModal({
   title: 'Edit hostel', submit: 'Save',
-  fields: [{ name: 'name', label: 'Hostel / PG name', value: h.name, required: true, full: true, plain: true },
+  fields: [{ name: 'name', label: 'Hostel / PG name', value: h.name, required: true, full: true, plain: true, hint: t('Shown in every message, bill and receipt.') },
+    LOGIN_CODE_FIELD(h, loginCodeOf(h)),
     { name: 'city', label: 'City', value: h.city },
     { name: 'phone', label: 'Phone', type: 'tel', value: h.phone },
     { name: 'address', label: 'Address', value: h.address, full: true },
@@ -215,10 +229,15 @@ A.edithostel = el => { const h = admHostel(el.dataset.id); if (!h) return; formM
     { name: 'warden_phone', label: 'Warden contact number', type: 'tel', value: h.warden_phone || '', maxlength: 10, placeholder: '10-digit mobile' }],
   onSubmit: async v => {
     if (sameHostelName(h.org_id, v.name, h.id)) return t('This client already has a hostel called "{n}". Use a different name.', { n: v.name });
+    const code = loginCodeClean(v.loginCode);
+    if (!code) return t('Enter the short name for user IDs');
+    if (loginCodeTaken(code, h.id)) return t('Another hostel already uses "{c}" in its user IDs. Choose a different short name, for example {c}2.', { c: code });
     const patch = { name: v.name, city: v.city, phone: phone10(v.phone), address: v.address, lat: coordNum(v.lat), lng: coordNum(v.lng), warden_phone: phone10(v.warden_phone) || null };
     await Backend.update('hostels', h.id, patch);
+    // the short name lives in the hostel's settings (saved on the server, merged - nothing else there changes)
+    if (code !== ((h.settings || {}).loginCode || '')) { const st = await Backend.saveSettings(h.id, { loginCode: code }); h.settings = st || { ...(h.settings || {}), loginCode: code }; }
     Object.assign(h, patch);
-    const live = Store.hostels.find(x => x.id === h.id); if (live) Object.assign(live, patch);
+    const live = Store.hostels.find(x => x.id === h.id); if (live) { Object.assign(live, patch); live.settings = h.settings; }
     toast('Saved'); render();
   } }); };
 const BILL_CHANNELS = { whatsapp: 'WhatsApp to all', email: 'E-mail to all', both: 'E-mail and WhatsApp to all', off: 'Nothing automatic (owner sends by hand)' };
@@ -597,7 +616,7 @@ function loginFollow(v, form, changed) {
     const ph = phone10(v.phone) || '';
     if (!pw.dataset.touched) pw.value = ph;
     if (!u.dataset.touched) {
-      const hSlug = loginCodeOf(admHostel(form.dataset?.h || '') || Store.hostel() || {}, 18);
+      const hSlug = loginCodeOf(admHostel(form.dataset?.h || '') || Store.hostel() || {});
       u.value = v.role === 'owner' ? ph : (ph ? `${ph}.${hSlug}` : slug(v.full_name || ''));
     }
   } else if (changed === 'full_name' && !u.dataset.touched && !v.phone) {

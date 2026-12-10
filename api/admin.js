@@ -330,7 +330,7 @@ const actions = {
           if (h && h.name) {
             // the hostel's "Short name for user IDs" (Settings > Property), else from the name as before
             const raw = String((h.settings || {}).loginCode || '').trim(), own = raw ? slug(raw).replace(/\./g, '').slice(0, 15) : '';
-            const hSlug = own || slug(h.name).slice(0, 6).replace(/\.+$/, '') || 'hostel';
+            const hSlug = own || slug(h.name).replace(/\./g, '').slice(0, 8) || 'hostel';   // same rule as js/domain.js loginCodeOf
             b.username = `${cleanP}.${hSlug}`;
           }
         }

@@ -1101,11 +1101,12 @@ const baseUrl = () => location.origin + '/';
 // Several UPI accounts (Settings > Hostel details & UPI > "Use different UPI IDs"), set per floor and, where needed,
 // per room. Rent: the room's own -> its floor's -> the main UPI ID. Electricity: the room's own -> its floor's ->
 // the default electricity UPI ID -> the main UPI ID. With the switch off, the one UPI ID is used for everything.
-// The short name in a login ID: 9876543210.<code>. Settings > Property > "Short name for user IDs", so the
-// hostel's full name (shown in every message) can be long. Empty = taken from the hostel name, as before.
-function loginCodeOf(h, n = 6) {
-  const raw = String(((h && h.settings) || {}).loginCode || '').trim(), own = raw ? slug(raw).replace(/\./g, '').slice(0, 15) : '';
-  return own || slug((h && h.name) || 'hostel').slice(0, n).replace(/\.+$/, '') || 'hostel';
+// The short name in a login ID: 9876543210.<code>. Set by the platform admin per hostel (Super Admin > Edit
+// hostel > "Short name for user IDs"), so the hostel's full name - shown in every message - can be long.
+// Not set: made from the name, keeping its numbers ("shyam 6" -> shyam6; it used to drop them).
+const loginCodeClean = s => { const raw = String(s || '').trim(); return raw ? slug(raw).replace(/\./g, '').slice(0, 15) : ''; };
+function loginCodeOf(h, n = 8) {
+  return loginCodeClean(((h && h.settings) || {}).loginCode) || (slug((h && h.name) || 'hostel').replace(/\./g, '').slice(0, n)) || 'hostel';
 }
 function upiFor(r, kind = 'rent') {
   const p = S().pay || {};

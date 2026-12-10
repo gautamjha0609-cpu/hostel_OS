@@ -390,9 +390,8 @@ const SETTINGS_PAGES = {
   property: () => {
     const h = Store.hostel(), p = S().pay, floors = [...new Set(rooms().map(x => x.floor).filter(Boolean))], fUpi = p.floorUpi || {};
     return `${head('Property & UPI Payments')}${settingsForm('property', [
-      { name: 'name', label: 'Hostel / PG name', value: h.name, required: true, plain: true, hint: t('The full name. It is shown in every message, bill and receipt.') },
-      { name: 'loginCode', label: 'Short name for user IDs', value: (h.settings || {}).loginCode || loginCodeOf(h), maxlength: 15, pattern: /^[a-z0-9]{2,15}$/, placeholder: 'shyam',
-        hint: t('Logins look like 9876543210.{c}. Small letters and numbers only. Only new logins use it; existing user IDs stay as they are.', { c: (h.settings || {}).loginCode || loginCodeOf(h) }) },
+      // the hostel's name and the short name in its user IDs are set by the platform admin (Super Admin > Edit hostel)
+      { type: 'html', key: 'hname', full: true, html: `<div class="li noic" style="border:1px solid var(--line);border-radius:12px"><span class="body"><span class="d">${esc(t('Hostel / PG name'))}</span><span class="t">${esc(h.name)}</span><span class="d">${esc(t('User IDs look like 9876543210.{c}', { c: loginCodeOf(h) }))} · ${esc(t('To change these, ask the RahoMate team.'))}</span></span></div>` },
       { name: 'phone', label: 'Owner mobile (shown to residents)', type: 'tel', value: p.phone },
       { name: 'address', label: 'Property address', value: h.address, full: true },
       { name: 'email', label: 'Owner e-mail', type: 'email', value: p.email || '', placeholder: 'you@example.com', info: t('Checkout reports and other notices are e-mailed here.') },
@@ -407,11 +406,11 @@ const SETTINGS_PAGES = {
       const bad = [v.elecUpi].find(x => x && !/^[\w.\-]{2,}@[a-zA-Z]{2,}$/.test(x));
       if (v.multi && bad) return `UPI ID looks invalid: ${bad}`;
       if (v.upiId && !/^[\w.\-]{2,}@[a-zA-Z]{2,}$/.test(v.upiId)) return 'UPI ID looks invalid (example: name@okicici)';
-      if (v.name !== h.name || v.address !== h.address) {
-        h.name = v.name; h.address = v.address;
-        Backend.saveHostel(h.id, { name: v.name, address: v.address }).catch(e => toast(e.message, 'bad'));
+      if (v.address !== h.address) {
+        h.address = v.address;
+        Backend.saveHostel(h.id, { address: v.address }).catch(e => toast(e.message, 'bad'));
       }
-      return { loginCode: String(v.loginCode || '').trim().toLowerCase(), pay: { upiId: v.upiId, payee: v.payee, phone: phone10(v.phone), bank: v.bank, email: String(v.email || '').trim(), multi: !!v.multi, elecUpi: v.multi ? String(v.elecUpi || '').trim() : '' } };
+      return { pay: { upiId: v.upiId, payee: v.payee, phone: phone10(v.phone), bank: v.bank, email: String(v.email || '').trim(), multi: !!v.multi, elecUpi: v.multi ? String(v.elecUpi || '').trim() : '' } };
     }, p.upiId ? `<a class="btn" href="${esc(payLink(1, 'Test'))}" target="_blank" rel="noopener">${ico('qr', 'sm')} ${esc(t('Test pay link'))}</a>` : '')}
     ${upiPlanCard()}
     ${orgEnabled('cashfree') ? `    <div class="card" style="margin-top:16px">
