@@ -779,7 +779,9 @@ A.sendbulkemailnotice = async () => {
         recipientName: r.name,
         bodyLines: item.text,
         amountDue: due,
-        payLink: payLink(due, `${r.name} ${roomName(r.roomId)}`, { resId: r.id }),
+        // rent / electricity to the resident's own UPI IDs (room and floor), as everywhere else
+        payLink: (payLinksFor(r)[0] || {}).url || payLink(due, `${r.name} ${roomName(r.roomId)}`, { resId: r.id }),
+        payLinks: payLinksFor(r).length > 1 ? payLinksFor(r) : undefined,
         date: fmtDate(today())
       });
       emailJobs.push(sendBrandedEmail({

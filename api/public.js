@@ -400,6 +400,21 @@ async function activate(req, res) {
  */
 const Cashfree = require('./_cashfree.js');
 
+// The UPI ID a payment goes to: the same rule as the app (js/domain.js upiFor) - the room's own, then its floor's,
+// then the defaults; electricity separately. And every UPI ID the hostel has set, so a pay link carrying one of
+// them (a "Pay Electricity Bill" link, say) is honoured, while a link edited to someone else's UPI ID is not.
+function upiForRoom(settings, room, kind) {
+  const p = (settings && settings.pay) || {};
+  if (!p.multi) return p.upiId || '';
+  const own = (room && p.roomUpi && p.roomUpi[room.id]) || {}, fl = room && room.floor;
+  if (kind === 'elec') return own.elec || (fl && p.floorElecUpi && p.floorElecUpi[fl]) || p.elecUpi || p.upiId || '';
+  return own.rent || (fl && p.floorUpi && p.floorUpi[fl]) || p.upiId || '';
+}
+function hostelUpis(settings) {
+  const p = (settings && settings.pay) || {};
+  const all = [p.upiId, ...(p.multi ? [p.elecUpi, ...Object.values(p.floorUpi || {}), ...Object.values(p.floorElecUpi || {}), ...Object.values(p.roomUpi || {}).flatMap(o => [o && o.rent, o && o.elec])] : [])];
+  return [...new Set(all.map(x => String(x || '').trim()).filter(Boolean))];
+}
 async function pay_info(req, res) {
   limit('pay_info:' + clientIp(req), 60, 60e3);
   const q = req.method === 'GET' ? (new URL(req.url, 'http://x')).searchParams : await readJson(req);
@@ -428,12 +443,21 @@ async function pay_info(req, res) {
     if (hostels && hostels[0]) hostel = hostels[0];
   }
 
-  const targetResId = (invoice && invoice.res_id) || (order && order.res_id);
+  const resIdParam = q.get ? q.get('res_id') : q.res_id;
+  const targetResId = (invoice && invoice.res_id) || (order && order.res_id) || (resIdParam && /^[\w.-]{1,80}$/.test(resIdParam) ? resIdParam : null);
   if (targetResId && targetHostelId) {
     const resDocs = await rest('docs', `?hostel_id=eq.${encodeURIComponent(targetHostelId)}&kind=eq.res&id=eq.${encodeURIComponent(targetResId)}&deleted=eq.false&select=*`).catch(() => []);
     if (resDocs && resDocs[0]) resident = resDocs[0];
   }
 
+  // the resident's room (floor) decides the UPI ID when the hostel uses different ones
+  let room = null;
+  const roomId = resident && resident.data && resident.data.roomId;
+  if (roomId && targetHostelId && hostel && hostel.settings && hostel.settings.pay && hostel.settings.pay.multi) {
+    const rd = await rest('docs', `?hostel_id=eq.${encodeURIComponent(targetHostelId)}&kind=eq.room&id=eq.${encodeURIComponent(roomId)}&deleted=eq.false&select=id,data`).catch(() => []);
+    if (rd && rd[0]) room = { id: rd[0].id, floor: (rd[0].data || {}).floor || '' };
+  }
+  const payKind = invoice && invoice.data && invoice.data.type === 'electricity' ? 'elec' : 'rent';
   // Look up PG owner's verified settlement account
   let ownerAccount = null;
   if (hostel && hostel.org_id) {
@@ -494,7 +518,8 @@ async function pay_info(req, res) {
     transaction,
     settlement: {
       payee_name: ownerAccount?.account_holder_name || hostel?.settings?.pay?.payee || hostel?.name,
-      upi_id: ownerAccount?.upi_vpa || hostel?.settings?.pay?.upiId || '',
+      upi_id: ownerAccount?.upi_vpa || upiForRoom(hostel?.settings, room, payKind) || hostel?.settings?.pay?.upiId || '',
+      allowed_upis: hostelUpis(hostel?.settings),
       is_vendor_verified: Boolean(ownerAccount && (ownerAccount.kyc_status === 'ACTIVE' || ownerAccount.kyc_status === 'VERIFIED'))
     },
     gateway: {

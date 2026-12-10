@@ -1153,12 +1153,14 @@ function payLinksFor(r) {
 }
 // The pay link for one resident and one invoice, with the note the owner will see in the bank statement.
 function payLinkFor(r, amount, inv) {
-  return payLink(amount, `${r.name.split(' ')[0]} ${roomName(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim(), { resId: r.id, invId: inv ? inv.id : undefined });
+  // the resident's own account: rent / electricity by room and floor (one bill: its own kind)
+  const upi = upiFor(r, inv && inv.type === 'electricity' ? 'elec' : 'rent');
+  return payLink(amount, `${r.name.split(' ')[0]} ${roomName(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim(), { resId: r.id, invId: inv ? inv.id : undefined, upi });
 }
 function upiPayUrl(resId, amount) {
   const r = resId ? resById(resId) : null;
   const note = r ? `Rent - ${r.name}` : 'PG dues';
-  return payLink(amount, note, { resId }) || '';
+  return payLink(amount, note, { resId, upi: r ? upiFor(r, 'rent') : undefined }) || '';
 }
 /* WhatsApp messages. Plain text on purpose: no emoji and no rupee sign. Emoji arrive as empty boxes
  * on older phones and on WhatsApp Web / desktop, and the rupee sign is missing from some fonts, so a

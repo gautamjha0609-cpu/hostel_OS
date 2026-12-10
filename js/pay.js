@@ -414,7 +414,9 @@
     }
 
     // 5. Initial state (Pre-checkout review & "Pay Now")
-    var upiId = info?.settlement?.upi_id || rawPa || '';
+    // the link names the account (rent or electricity, floor or room); it is used only if it is one of this hostel's UPI IDs
+    var allowedUpis = (info && info.settlement && info.settlement.allowed_upis) || [];
+    var upiId = (rawPa && allowedUpis.indexOf(rawPa) >= 0) ? rawPa : (info?.settlement?.upi_id || rawPa || '');
     var payeeName = info?.settlement?.payee_name || rawPn || hostelName;
     var genericUri = upiId ? ('upi://pay?pa=' + encodeURIComponent(upiId) + '&pn=' + encodeURIComponent(payeeName) + '&am=' + encodeURIComponent(amt.toFixed(2)) + '&cu=INR&tn=' + encodeURIComponent((rawTn || invTitle || 'PG Rent').slice(0, 50))) : '';
     var qrSvg = genericUri ? renderQrSvg(genericUri) : '';
