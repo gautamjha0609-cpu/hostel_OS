@@ -597,7 +597,7 @@ PAGES['admin-onb'] = {
       if (q.error) return wfErr('Police verification fee', q.error);
       if (!q.data || !set.data) return wfWait('Police verification fee');
       const g = set.data.find(x => !x.hostel_id) || {}, manual = g.pay_mode === 'manual_upi';
-      return `${head('Police verification fee', '', btn('Refresh', 'onbupirefresh', '', 'sm', 'sync'))}${tabs}
+      return `${head('Police verification fee', '', btn('Upload bank statement', 'onbupistmt', '', 'sm primary', 'upload') + btn('Download Excel', 'onbupixls', '', 'sm', 'download') + btn('Refresh', 'onbupirefresh', '', 'sm', 'sync'))}${tabs}
         ${manual ? `<div class="note">${ico('rupee', 'sm')} ${esc(t('Manual UPI is ON: residents pay {u} and enter the UTR. Check each UTR in your bank / UPI app, then approve it. Approving sends the confirmation e-mail with the invoice and gives the application to the hostel.', { u: g.upi_id || '' }))}</div>`
           : `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Payments go through the gateway now. Switch to Manual UPI in Settings → All PGs if the gateway is not working.'))}</div>`}
         ${table([
@@ -682,6 +682,71 @@ A.onbedit = el => {
   setTimeout(() => { const f = $('#mform'); if (f) f.dispatchEvent(new Event('change', { bubbles: true })); }, 0);
 };
 A.onbupirefresh = () => { wfDrop('onbupi'); render(); };
+/* ---- UPI approvals: Excel and bank-statement reconciliation ---- */
+const UPI_ST = { pending: 'Waiting for approval', paid: 'Approved', failed: 'Rejected', duplicate: 'Duplicate', expired: 'Expired', cancelled: 'Cancelled' };
+async function upiXlsx(fileName, sheetName, list, extra) {
+  if (typeof Xlsx === 'undefined') await loadScript('/js/xlsx.js');
+  const H = ['Sent on', 'Resident', 'Phone', 'E-mail', 'Hostel / PG', 'Amount (Rs.)', 'UTR', 'Status', 'Approved / rejected on', 'Reason', 'Order ID', ...(extra ? extra.head : [])];
+  const day = v => (v ? String(v).slice(0, 10) : '');
+  const rows = [H.map(h => ({ v: h, s: 'thL' })), ...list.map(r => [
+    { v: day(r.submitted_at), t: r.submitted_at ? 'd' : undefined, s: 'tdDate' }, { v: r.name || '', s: 'td' }, { v: r.phone || '', s: 'td' }, { v: r.email || '', s: 'td' }, { v: r.pg || '', s: 'td' },
+    { v: Number(r.amount) || 0, s: 'tdM' }, { v: String(r.utr || ''), s: 'td' }, { v: t(UPI_ST[r.status] || r.status || 'Waiting for approval'), s: r.status === 'failed' ? 'bad' : 'td' },
+    { v: day(r.decided_at), t: r.decided_at ? 'd' : undefined, s: 'tdDate' }, { v: r.note || '', s: 'tdW' }, { v: r.order_id || '', s: 'td' }, ...(extra ? extra.cells(r) : []),
+  ])];
+  const bytes = Xlsx.build({ title: sheetName, author: 'RahoMate', sheets: [{ name: sheetName, cols: [12, 22, 13, 26, 22, 12, 18, 20, 16, 30, 26, ...(extra ? extra.widths : [])], rows, freeze: { row: 1 }, filter: `A1:${String.fromCharCode(64 + H.length)}${rows.length}` }] });
+  download(fileName, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+}
+// every manual UPI payment, all statuses, with the hostel
+A.onbupixls = () => wfRun(async () => {
+  const list = await WF.call('onb_manual_list', { all: true });
+  if (!list.length) return toast(t('No UPI payments yet'));
+  await upiXlsx(`UPI payments ${today()}.xlsx`, 'UPI payments', list);
+});
+// upload a statement (any bank, any layout): open UTRs only, found = UTR in a credit row with the same amount
+A.onbupistmt = () => {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.xlsx,.xls,.csv,.txt,.htm,.html';
+  inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) upiReco(f); };
+  inp.click();
+};
+async function upiReco(file) {
+  let rows, open;
+  try {
+    toast(t('Reading the statement...'));
+    [rows, open] = await Promise.all([readBankStatementFile(file), WF.call('onb_manual_list', {})]);
+  } catch (e) { return toast(e.message || String(e), 'bad'); }
+  const m = matchUtrClaims(rows, open), meta = rows.meta || {};
+  ui.upiReco = { m, file: file.name };
+  const line = (x, extra) => `<div class="li noic"><span class="body"><span class="t">${esc(x.claim.name || '—')} · ${esc(x.claim.pg || '')}</span><span class="d">UTR ${esc(x.claim.utr)} · ${inr(x.claim.amount)}${extra ? ' · ' + extra : ''}</span></span></div>`;
+  const box = (n, lbl, cls) => `<div class="stm-c ${cls}"><b>${n}</b><span>${esc(t(lbl))}</span></div>`;
+  sheet(t('Statement check'), `<div class="stm-p">
+      <div class="stm-h">${esc(file.name)} <span class="muted xs">· ${esc(t('{n} credits, heading on line {l}', { n: m.credits, l: meta.headerRow || 1 }))}</span></div>
+      <div class="stm-g">${box(m.matched.length, 'Received (UTR + amount match)', 'ok')}${box(m.amountDiff.length, 'UTR found, amount differs', 'warn')}${box(m.notFound.length, 'Not in this statement', 'bad')}</div>
+      ${open.length ? '' : `<div class="note">${esc(t('There is no UTR waiting for approval.'))}</div>`}
+      ${m.matched.length ? `<div class="stm-t">${esc(t('Received - ready to approve'))}</div>${m.matched.map(x => line(x)).join('')}` : ''}
+      ${m.amountDiff.length ? `<div class="stm-t">${esc(t('Check these yourself - the amount is different'))}</div>${m.amountDiff.map(x => line(x, `${esc(t('statement'))} ${inr(x.row.amount)}`)).join('')}` : ''}
+      ${m.notFound.length ? `<div class="stm-t">${esc(t('Not found in this statement'))}</div>${m.notFound.slice(0, 8).map(x => line(x)).join('')}${m.notFound.length > 8 ? `<div class="muted xs">+${m.notFound.length - 8} ${esc(t('more - in the Excel'))}</div>` : ''}` : ''}
+    </div>`,
+    { foot: `${m.notFound.length + m.amountDiff.length ? btn('Download not-received (Excel)', 'onbupimiss', '', '', 'download') : ''}<span class="sp"></span>${m.matched.length ? btn(t('Approve all {n}', { n: m.matched.length }), 'onbupiall', '', 'primary', 'check') : btn('Close', 'close')}` });
+}
+// the ones the statement does not show (and those whose amount differs), with the hostel
+A.onbupimiss = () => wfRun(async () => {
+  const r = ui.upiReco; if (!r) return;
+  const list = [...r.m.amountDiff.map(x => ({ ...x.claim, _why: `UTR found, amount in statement Rs. ${x.row.amount}`, _stmt: x.row.amount })), ...r.m.notFound.map(x => ({ ...x.claim, _why: 'Not found in the statement' }))];
+  await upiXlsx(`UPI not received ${today()}.xlsx`, 'Not received', list, { head: ['Statement check', 'Amount in statement'], widths: [34, 16], cells: x => [{ v: x._why, s: 'bad' }, x._stmt != null ? { v: x._stmt, s: 'tdM' } : { v: '', s: 'td' }] });
+});
+// approve every payment the statement confirms; one at a time (each sends the resident's e-mail)
+A.onbupiall = async el => {
+  const r = ui.upiReco; if (!r || !r.m.matched.length) return;
+  const list = r.m.matched; let ok = 0; const bad = [];
+  el.disabled = true;
+  for (let i = 0; i < list.length; i++) {
+    el.innerHTML = `<span class="spin sm"></span> ${esc(t('Approving {i} of {n}...', { i: i + 1, n: list.length }))}`;
+    try { await WF.call('onb_manual_approve', { order_id: list[i].claim.order_id }); ok++; } catch (e) { bad.push(`${list[i].claim.name}: ${e.message}`); }
+    if (i < list.length - 1) await new Promise(res => setTimeout(res, 600));   // the mail service takes about 2 a second
+  }
+  closeModal(); ui.upiReco = null; wfDrop('onbupi'); render();
+  toast(bad.length ? t('{ok} approved, {n} failed: {e}', { ok, n: bad.length, e: bad.join('; ') }) : t('{n} payments approved - confirmation e-mails sent', { n: ok }), bad.length ? 'bad' : 'ok');
+};
 A.onbupiok = el => confirmBox(t('Approve {n}\'s payment of {a}? Check that UTR {u} is in your bank / UPI app first. The resident gets the confirmation e-mail and invoice, and the hostel gets the application.', { n: el.dataset.n || '', a: inr(+el.dataset.amt || 0), u: el.dataset.utr || '' }),
   () => wfRun(() => WF.call('onb_manual_approve', { order_id: el.dataset.id }), 'Approved - confirmation e-mail sent'), 'Approve');
 A.onbupino = el => formModal({

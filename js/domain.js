@@ -5326,6 +5326,105 @@ function parseBankStatement(text, format = 'csv') {
   return rows;
 }
 
+/* ---------------------------------------------------------------- any bank statement file -> rows
+ * Banks hand out CSV, real Excel (.xlsx), or an ".xls" that is really an HTML table. All three become plain
+ * tab-separated text and go through parseBankStatement, which finds the heading row and the Date / Credit /
+ * Narration columns by name - so no bank layout is fixed in code. Old binary .xls and PDF are refused with a
+ * clear message (save them as .xlsx or CSV). */
+const xmlText = s => String(s || '').replace(/<[^>]+>/g, '').replace(/&#x([0-9a-f]+);/gi, (m, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (m, d) => String.fromCodePoint(+d))
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+const cellText = v => String(v == null ? '' : v).replace(/["\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+async function inflateRaw(bytes) {
+  if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open Excel files. Save the statement as CSV and upload that.');
+  const res = new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')));
+  return new Uint8Array(await res.arrayBuffer());
+}
+async function unzipText(buf, want) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), dec = new TextDecoder();
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('This Excel file could not be opened. Save it again as .xlsx or CSV.');
+  const n = dv.getUint16(eocd + 10, true), out = {}; let p = dv.getUint32(eocd + 16, true);
+  for (let k = 0; k < n && dv.getUint32(p, true) === 0x02014b50; k++) {
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), loff = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + xlen + clen;
+    if (!want(name)) continue;
+    const start = loff + 30 + dv.getUint16(loff + 26, true) + dv.getUint16(loff + 28, true), data = u8.subarray(start, start + csize);
+    out[name] = dec.decode(method === 0 ? data : await inflateRaw(data));
+  }
+  return out;
+}
+// .xlsx -> one tab-separated text per worksheet (in workbook order)
+async function xlsxSheetsText(buf) {
+  const parts = await unzipText(buf, n => /^xl\/(sharedStrings\.xml|workbook\.xml|_rels\/workbook\.xml\.rels|worksheets\/[^/]+\.xml)$/.test(n));
+  const ss = [...String(parts['xl/sharedStrings.xml'] || '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map(m => xmlText([...m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(x => x[1]).join('')));
+  const rels = {}; for (const m of String(parts['xl/_rels/workbook.xml.rels'] || '').matchAll(/<Relationship\b[^>]*>/g)) { const id = (m[0].match(/Id="([^"]+)"/) || [])[1], tg = (m[0].match(/Target="([^"]+)"/) || [])[1]; if (id && tg) rels[id] = 'xl/' + tg.replace(/^\/?xl\//, '').replace(/^\//, ''); }
+  let order = [...String(parts['xl/workbook.xml'] || '').matchAll(/<sheet\b[^>]*r:id="([^"]+)"/g)].map(m => rels[m[1]]).filter(x => x && parts[x]);
+  if (!order.length) order = Object.keys(parts).filter(n => n.startsWith('xl/worksheets/')).sort();
+  const colIdx = ref => { let n = 0; for (const ch of String(ref).replace(/\d+/g, '')) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; };
+  return order.map(name => {
+    const lines = [];
+    for (const rm of parts[name].matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+      const cells = [];
+      for (const cm of rm[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const at = cm[1], inner = cm[2] || '', r = (at.match(/\br="([A-Z]+)\d+"/) || [])[1], ty = (at.match(/\bt="(\w+)"/) || [])[1];
+        const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+        let val = ty === 's' ? ss[+v] : ty === 'inlineStr' ? xmlText([...inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(x => x[1]).join('')) : xmlText(v);
+        const i = r ? colIdx(r) : cells.length; while (cells.length < i) cells.push(''); cells[i] = cellText(val);
+      }
+      lines.push(cells.join('\t'));
+    }
+    return lines.join('\n');
+  });
+}
+function htmlTableText(html) {
+  const rows = [...String(html).matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map(m => [...m[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(c => cellText(xmlText(c[1].replace(/<br\s*\/?>/gi, ' ')))).join('\t'));
+  if (!rows.length) throw new Error('No table was found in this file.');
+  return rows.join('\n');
+}
+// File (or {name, bytes}) -> parsed statement rows (the first sheet / table that has a statement in it)
+async function readBankStatementFile(file) {
+  // (a browser File has its own bytes() method: only a ready byte array counts here)
+  const raw = file.bytes instanceof Uint8Array || file.bytes instanceof ArrayBuffer ? file.bytes : await file.arrayBuffer();
+  const buf = new Uint8Array(raw), name = String(file.name || '').toLowerCase();
+  if (buf.length < 4) throw new Error('The file is empty.');
+  const head = String.fromCharCode(...buf.subarray(0, 8));
+  if (head.startsWith('%PDF')) throw new Error('PDF statements cannot be read. Download the statement as Excel (.xlsx) or CSV from your bank and upload that.');
+  if (buf[0] === 0xD0 && buf[1] === 0xCF && buf[2] === 0x11 && buf[3] === 0xE0) throw new Error('This is an old Excel (.xls) file. Open it in Excel / Google Sheets and save it as .xlsx or CSV, then upload again.');
+  let texts;
+  if (head.startsWith('PK')) texts = await xlsxSheetsText(buf);
+  else {
+    const txt = new TextDecoder().decode(buf).replace(/^﻿/, '');
+    texts = /<table[\s>]/i.test(txt.slice(0, 20000)) || /^\s*</.test(txt) ? [htmlTableText(txt)] : [txt];
+  }
+  let firstErr = null;
+  for (const tx of texts) {
+    if (!tx || !tx.trim()) continue;
+    try { const rows = parseBankStatement(tx); if (rows.length) return rows; } catch (e) { firstErr = firstErr || e; }
+  }
+  throw firstErr || new Error('No transactions were found in ' + (name || 'this file') + '.');
+}
+/* Open UPI claims (status pending) against a statement. A claim is FOUND only when its UTR appears in a credit
+ * row (reference column or narration, as a whole word) AND the amount is the same. UTR found with another amount
+ * is shown for review, never approved. Each statement row pays one claim only. */
+function matchUtrClaims(rows, claims) {
+  const credits = (rows || []).filter(r => r.direction === 'CR' && r.amount > 0), used = new Set(), out = { matched: [], amountDiff: [], notFound: [] };
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const c of claims || []) {
+    const u = String(c.utr || '').toUpperCase().replace(/\s/g, '');
+    if (!u) { out.notFound.push({ claim: c }); continue; }
+    const re = new RegExp('(^|[^A-Z0-9])' + esc(u) + '([^A-Z0-9]|$)');
+    const hits = credits.map((r, i) => ({ r, i })).filter(x => !used.has(x.i) && (String(x.r.ref || '').toUpperCase() === u || re.test(String(x.r.narration || '').toUpperCase()) || re.test(String(x.r.raw || '').toUpperCase())));
+    const same = hits.find(x => Math.abs(+x.r.amount - +c.amount) < 0.01);
+    if (same) { used.add(same.i); out.matched.push({ claim: c, row: same.r }); }
+    else if (hits.length) out.amountDiff.push({ claim: c, row: hits[0].r });
+    else out.notFound.push({ claim: c });
+  }
+  out.credits = credits.length;
+  return out;
+}
+
 function reconcileBankStatement(statementRows, opts = {}) {
   const credits = statementRows.filter(r => r.direction === 'CR' && r.amount > 0);
   const pendingClaims = Store.all('claim').filter(c => c.status === 'pending');

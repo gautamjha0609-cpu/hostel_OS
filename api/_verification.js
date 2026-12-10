@@ -745,7 +745,8 @@ function verificationActions({ makeUser }) {
   // Manual UPI (temporary): UTRs waiting for the Super Admin, and the decision on each
   A.onb_manual_list = async (b, me) => {
     needSuper(me);
-    const rows = await rest('resident_onboarding_payments', '?gateway=eq.upi_manual&status=eq.pending&bank_reference=not.is.null&order=updated_at.asc&limit=200&select=id,onboarding_id,hostel_id,amount,bank_reference,gateway_snapshot,created_at,updated_at,payment_type');
+    const all = !!b.all;
+    const rows = await rest('resident_onboarding_payments', `?gateway=eq.upi_manual&bank_reference=not.is.null${all ? '' : '&status=eq.pending'}&order=updated_at.${all ? 'desc' : 'asc'}&limit=${all ? 2000 : 200}&select=id,onboarding_id,hostel_id,amount,bank_reference,gateway_snapshot,created_at,updated_at,payment_type,status,paid_at`);
     if (!rows.length) return [];
     const onbIds = [...new Set(rows.map(r => r.onboarding_id))], hIds = [...new Set(rows.map(r => r.hostel_id))];
     const [onbs, hs] = await Promise.all([
@@ -753,7 +754,11 @@ function verificationActions({ makeUser }) {
       rest('hostels', `?id=in.(${hIds.join(',')})&select=id,name`),
     ]);
     const O = new Map(onbs.map(o => [o.id, o])), H = new Map(hs.map(h => [h.id, h.name]));
+    // why a payment was rejected (the history row written when it was closed)
+    const failed = rows.filter(r => r.status === 'failed').map(r => r.id), why = new Map();
+    if (failed.length) for (const hrow of await rest('resident_payment_history', `?order_id=in.(${failed.map(encodeURIComponent).join(',')})&event=eq.failed&select=order_id,note,created_at`)) why.set(hrow.order_id, hrow);
     return rows.map(r => ({ order_id: r.id, amount: Number(r.amount), utr: r.bank_reference, submitted_at: (r.gateway_snapshot && r.gateway_snapshot.submitted_at) || r.updated_at, type: r.payment_type,
+      status: r.status, decided_at: r.status === 'paid' ? r.paid_at : r.status === 'failed' ? ((why.get(r.id) || {}).created_at || r.updated_at) : null, note: String((why.get(r.id) || {}).note || '').replace(/^UTR rejected:\s*/, ''),
       name: (O.get(r.onboarding_id) || {}).resident_name || '', phone: (O.get(r.onboarding_id) || {}).resident_phone || '', email: (O.get(r.onboarding_id) || {}).resident_email || '', pg: H.get(r.hostel_id) || '' }));
   };
   A.onb_manual_approve = async (b, me) => { needSuper(me); return Onb.approveManual(str(b.order_id, 60), me.id); };
