@@ -20,7 +20,7 @@ const SETTINGS_SECTIONS = [
     ['qr', 'Resident self-registration (QR)', 'qr', 'tn1'],
     ['accessories', 'Room accessories checklist', 'box', 'tn3'],
     ['docs', 'Documents to collect', 'file', 'tn5'],
-    ['police', 'Police verification', 'shield', 'tn4', 'residents']
+    // police verification is done by the RahoMate team, so no hostel role sets it up here
   ]],
   ['Daily running', [
     ['gate', 'Gate & visitors', 'door', 'tn0', 'gate'],
@@ -96,6 +96,7 @@ function activeRulesSummaryCard() {
 PAGES.settings = {
   title: 'Settings', mod: 'settings',
   render(sec) {
+    if (sec === 'police') sec = '';   // done by the RahoMate team: not a hostel setting any more
     if (sec && SETTINGS_PAGES[sec]) return `<div class="narrow settings-pg" style="max-width:720px"><div class="row" style="margin:6px 0 4px">${btn('Settings', 'go', 'data-to="settings"', 'ghost sm', 'back')}</div>${SETTINGS_PAGES[sec]()}</div>`;
     return `<div class="narrow settings-pg" style="max-width:720px">${head('Settings', esc(hostelName()))}
       <div class="card" style="padding:8px 12px;margin-bottom:10px"><input id="setSearch" type="search" placeholder="${esc(t('Search settings (e.g. deposit, UPI, late fee, units)'))}" autocomplete="off" data-lpignore="true" data-1p-ignore style="width:100%" aria-label="${esc(t('Search settings'))}"></div><div id="setNone" class="hint" hidden style="padding:8px 4px">${esc(t('No setting matches that. Try another word.'))}</div>
@@ -678,7 +679,6 @@ const SETTINGS_PAGES = {
       }))}
       ${group('Communication Channels', [
         wab ? li({ icon: 'wa', ic: 'ok', t: t('WhatsApp gateway details'), d: s.wa.gw && s.wa.gw.on ? t('Gateway connected') : t('Self-hosted or Meta Cloud configuration'), act: 'go', attrs: 'data-to="settings/wa"' }) : '',
-        li({ icon: 'shield', ic: 'bad', t: t('Police verification portal'), d: settingSummary('police'), act: 'go', attrs: 'data-to="settings/police"' }),
         li({ icon: 'file', ic: 'warn', t: t('Required KYC document checklist'), d: s.docs.required.join(', '), act: 'go', attrs: 'data-to="settings/docs"' })
       ].join(''))}`;
   },
