@@ -258,6 +258,99 @@ function docPhotosForm(which = 'docs') {
     return { [which]: { ...S()[which], photos } };
   })}<p class="hint">${esc(t('Photos can only be uploaded from the gallery or files; the camera is not offered.'))}</p>`;
 }
+/* ---- UPI IDs by floor and room (bulk setup) ----
+ * A floor's rent / electricity UPI ID goes to every room on it. Open a floor to see its rooms: an empty room box
+ * follows the floor (shown greyed), typing in it gives that one room its own UPI ID. Rooms and floors come from
+ * Rooms & Beds. Nothing is saved until "Save UPI IDs". */
+const UPI_RE = /^[\w.\-]{2,}@[a-zA-Z]{2,}$/;
+const upiFloors = () => {
+  const by = new Map();
+  for (const r of rooms().slice().sort((a, b) => String(a.no).localeCompare(String(b.no), undefined, { numeric: true }))) { const f = r.floor || ''; if (!by.has(f)) by.set(f, []); by.get(f).push(r); }
+  return [...by.entries()];
+};
+function upiDraft() {
+  const key = (Store.ctx && Store.ctx.hostelId) || '';
+  if (!ui.upiPlan || ui.upiPlan.key !== key) {
+    const p = S().pay || {};
+    ui.upiPlan = { key, open: {}, floorRent: { ...(p.floorUpi || {}) }, floorElec: { ...(p.floorElecUpi || {}) }, room: JSON.parse(JSON.stringify(p.roomUpi || {})), allRent: '', allElec: '' };
+  }
+  return ui.upiPlan;
+}
+function upiPlanCard() {
+  const p = S().pay || {}, groups = upiFloors();
+  const head = `<h3 style="margin:0 0 4px">${ico('rupee', 'sm')} ${esc(t('UPI IDs by floor and room'))}</h3>`;
+  if (!groups.length) return `<div class="card" style="margin-top:16px">${head}<p class="muted sm">${esc(t('Add your rooms first (Rooms & Beds). Then set the UPI IDs here floor by floor.'))}</p></div>`;
+  if (!p.multi) return `<div class="card" style="margin-top:16px">${head}<p class="muted sm">${esc(t('Turn on "Use different UPI IDs for rent and electricity" above and press Save to set UPI IDs floor by floor and room by room.'))}</p></div>`;
+  const d = upiDraft(), mainU = p.upiId || '', elecDef = p.elecUpi || mainU;
+  const inp = (attrs, val, ph) => `<input class="upi-in" ${attrs} value="${esc(val || '')}" placeholder="${esc(ph || '')}" autocomplete="off" autocapitalize="none" spellcheck="false" style="width:100%;min-width:0">`;
+  const floorBlock = ([fl, rs]) => {
+    const fk = esc(fl), open = !!d.open[fl], fr = d.floorRent[fl] || '', fe = d.floorElec[fl] || '';
+    const custom = rs.filter(r => (d.room[r.id] || {}).rent || (d.room[r.id] || {}).elec).length;
+    return `<div class="upi-fl" data-fl="${fk}" style="border:1px solid var(--line);border-radius:14px;margin-top:10px;overflow:hidden">
+      <div style="padding:12px 14px;background:var(--card2, rgba(0,0,0,.02))">
+        <div class="row sb nw" style="gap:8px;margin-bottom:8px"><b>${esc(fl || t('No floor'))}</b><span class="muted sm">${esc(t('{n} rooms', { n: rs.length }))}${custom ? ` · <span class="badge acc">${esc(t('{n} custom', { n: custom }))}</span>` : ''}</span></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">
+          <label class="sm"><span class="muted">${esc(t('Rent UPI ID'))}</span>${inp(`data-upi="floor-rent" data-fl="${fk}"`, fr, mainU || t('Main UPI ID'))}</label>
+          <label class="sm"><span class="muted">${esc(t('Electricity UPI ID'))}</span>${inp(`data-upi="floor-elec" data-fl="${fk}"`, fe, elecDef || t('Default electricity UPI ID'))}</label>
+        </div>
+        <button type="button" class="btn sm" data-act="upifloor" data-fl="${fk}" style="margin-top:8px"><span style="display:inline-block;transform:rotate(${open ? -90 : 90}deg)">${ico('chev', 'sm')}</span> ${esc(open ? t('Hide rooms') : t('Edit single rooms'))}</button>
+      </div>
+      ${open ? `<div style="padding:4px 14px 12px">${rs.map(r => { const o = d.room[r.id] || {}, own = o.rent || o.elec; return `<div class="upi-room" style="padding:10px 0;border-top:1px solid var(--line)">
+          <div class="row sb nw" style="gap:8px"><b class="sm">${esc(t('Room'))} ${esc(r.no)}</b>${own ? `<span class="badge acc">${esc(t('Own UPI ID'))}</span>` : `<span class="muted xs">${esc(t('Follows the floor'))}</span>`}</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:6px">
+            <label class="sm"><span class="muted">${esc(t('Rent'))}</span>${inp(`data-upi="room-rent" data-room="${esc(r.id)}" data-fl="${fk}" aria-label="${esc(t('Room {n} rent UPI ID', { n: r.no }))}"`, o.rent, fr || mainU || t('Main UPI ID'))}</label>
+            <label class="sm"><span class="muted">${esc(t('Electricity'))}</span>${inp(`data-upi="room-elec" data-room="${esc(r.id)}" data-fl="${fk}" aria-label="${esc(t('Room {n} electricity UPI ID', { n: r.no }))}"`, o.elec, fe || elecDef || t('Default electricity UPI ID'))}</label>
+          </div>
+        </div>`; }).join('')}<div class="hint" style="margin-top:6px">${esc(t('Grey = follows the floor. Type a UPI ID only where a room pays a different account.'))}</div></div>` : ''}
+    </div>`;
+  };
+  return `<div class="card" style="margin-top:16px" id="upiPlan">${head}
+    <p class="muted sm" style="margin:0 0 10px">${esc(t('A floor\'s UPI IDs apply to all its rooms. Open a floor to change a single room.'))}</p>
+    <div style="border:1px dashed var(--line);border-radius:14px;padding:12px 14px">
+      <b class="sm">${esc(t('Quick fill - same for every floor'))}</b>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-top:6px">
+        ${inp('data-upi="all-rent"', d.allRent, t('Rent UPI ID for all floors'))}${inp('data-upi="all-elec"', d.allElec, t('Electricity UPI ID for all floors'))}
+      </div>
+      <button type="button" class="btn sm" data-act="upiapplyall" style="margin-top:8px">${ico('check', 'sm')} ${esc(t('Apply to all floors'))}</button>
+    </div>
+    ${groups.map(floorBlock).join('')}
+    <div class="ferr" id="upiErr" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:12px"><span class="sp"></span><button class="btn primary" type="button" data-act="upisave">${esc(t('Save UPI IDs'))}</button></div>
+  </div>`;
+}
+// typing keeps the draft (no re-render, so the cursor stays); room boxes that follow a floor show its value greyed
+if (typeof document !== 'undefined' && document.addEventListener && !window.__upiPlanInput) {
+  window.__upiPlanInput = true;
+  document.addEventListener('input', e => {
+    const el = e.target; if (!el || !el.dataset || !el.dataset.upi || !ui.upiPlan) return;
+    const d = ui.upiPlan, v = String(el.value || '').trim(), k = el.dataset.upi, fl = el.dataset.fl, rid = el.dataset.room;
+    el.style.outline = v && !UPI_RE.test(v) ? '2px solid #dc2626' : '';
+    if (k === 'all-rent') d.allRent = v; else if (k === 'all-elec') d.allElec = v;
+    else if (k === 'floor-rent' || k === 'floor-elec') {
+      (k === 'floor-rent' ? d.floorRent : d.floorElec)[fl] = v;
+      const p = S().pay || {}, fallback = k === 'floor-rent' ? (p.upiId || '') : (p.elecUpi || p.upiId || '');
+      document.querySelectorAll(`[data-upi="${k === 'floor-rent' ? 'room-rent' : 'room-elec'}"]`).forEach(x => { if (x.dataset.fl === fl) x.placeholder = v || fallback; });
+    } else if (rid) { const o = d.room[rid] = d.room[rid] || {}; o[k === 'room-rent' ? 'rent' : 'elec'] = v; }
+  });
+}
+A.upifloor = el => { const d = upiDraft(), fl = el.dataset.fl; d.open[fl] = !d.open[fl]; render(); };
+A.upiapplyall = () => {
+  const d = upiDraft(), r = d.allRent, e = d.allElec, err = $('#upiErr');
+  if (!r && !e) { if (err) err.textContent = t('Type a rent and / or electricity UPI ID first.'); return; }
+  const bad = [r, e].find(x => x && !UPI_RE.test(x)); if (bad) { if (err) err.textContent = t('UPI ID looks invalid: {u}', { u: bad }); return; }
+  for (const [fl] of upiFloors()) { if (r) d.floorRent[fl] = r; if (e) d.floorElec[fl] = e; }
+  toast(t('Filled on every floor - press Save UPI IDs to keep it'), 'ok'); render();
+};
+A.upisave = async () => {
+  const d = upiDraft(), err = $('#upiErr'), ids = new Set(rooms().map(r => r.id)), clean = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v || '').trim()]).filter(([, v]) => v));
+  const floorUpi = clean(d.floorRent), floorElecUpi = clean(d.floorElec), roomUpi = {};
+  for (const [id, o] of Object.entries(d.room)) { if (!ids.has(id)) continue; const x = clean(o || {}); if (x.rent || x.elec) roomUpi[id] = x; }
+  const all = [...Object.values(floorUpi), ...Object.values(floorElecUpi), ...Object.values(roomUpi).flatMap(o => [o.rent, o.elec])].filter(Boolean);
+  const bad = all.find(x => !UPI_RE.test(x)); if (bad) { if (err) err.textContent = t('UPI ID looks invalid: {u}', { u: bad }); return; }
+  // the whole pay block is written back so a cleared floor or room really goes away (settings merge objects)
+  try { await Store.saveSettings({ pay: { ...(S().pay || {}), floorUpi, floorElecUpi, roomUpi } }, ['pay']); ui.upiPlan = null; toast(t('UPI IDs saved'), 'ok'); render(); }
+  catch (e) { if (err) err.textContent = t(e.message); }
+};
 const SETTINGS_PAGES = {
   property: () => {
     const h = Store.hostel(), p = S().pay, floors = [...new Set(rooms().map(x => x.floor).filter(Boolean))], fUpi = p.floorUpi || {};
@@ -271,20 +364,19 @@ const SETTINGS_PAGES = {
       { name: 'bank', label: 'Bank details (optional, shown on bill)', value: p.bank, full: true, maxlength: 160 },
       { type: 'section', label: 'Different UPI IDs (optional)' },
       { name: 'multi', label: 'Use different UPI IDs for rent and electricity', type: 'checkbox', full: true, value: !!p.multi, info: t('Off: one UPI ID for everything. On: rent goes to the UPI ID of the resident\'s floor and electricity to its own UPI ID. Residents then get two pay links: Pay Rent and Pay Electricity Bill.') },
-      { name: 'elecUpi', label: 'Electricity UPI ID (all residents)', value: p.elecUpi || '', placeholder: 'electricity@okhdfcbank', full: true, showIf: v => v.multi, hint: t('Leave empty to use the main UPI ID above.') },
-      ...floors.map((fl, i) => ({ name: 'fl_' + i, label: `${fl} · ${t('Rent UPI ID')}`, value: fUpi[fl] || '', placeholder: t('Same as main UPI ID'), full: true, plain: true, showIf: v => v.multi })),
-      ...(floors.length ? [{ type: 'html', key: 'fl_note', html: `<div class="hint">${esc(t('You can paste the same UPI ID on as many floors as you like. A floor left empty uses the main UPI ID.'))}</div>`, showIf: v => v.multi }] : []),
+      { name: 'elecUpi', label: 'Electricity UPI ID (default)', value: p.elecUpi || '', placeholder: 'electricity@okhdfcbank', full: true, showIf: v => v.multi, hint: t('Used for electricity wherever a floor or room has no electricity UPI ID of its own. Empty = the main UPI ID.') },
+      { type: 'html', key: 'fl_note', html: `<div class="hint">${esc(t('Set rent and electricity UPI IDs floor by floor, and change single rooms, in "UPI IDs by floor and room" below.'))}</div>`, showIf: v => v.multi },
     ], v => {
-      const bad = [v.elecUpi, ...floors.map((_, i) => v['fl_' + i])].find(x => x && !/^[\w.\-]{2,}@[a-zA-Z]{2,}$/.test(x));
+      const bad = [v.elecUpi].find(x => x && !/^[\w.\-]{2,}@[a-zA-Z]{2,}$/.test(x));
       if (v.multi && bad) return `UPI ID looks invalid: ${bad}`;
       if (v.upiId && !/^[\w.\-]{2,}@[a-zA-Z]{2,}$/.test(v.upiId)) return 'UPI ID looks invalid (example: name@okicici)';
       if (v.name !== h.name || v.address !== h.address) {
         h.name = v.name; h.address = v.address;
         Backend.saveHostel(h.id, { name: v.name, address: v.address }).catch(e => toast(e.message, 'bad'));
       }
-      const floorUpi = {}; floors.forEach((fl, i) => { if (v['fl_' + i]) floorUpi[fl] = v['fl_' + i]; });
-      return { pay: { upiId: v.upiId, payee: v.payee, phone: phone10(v.phone), bank: v.bank, email: String(v.email || '').trim(), multi: !!v.multi, elecUpi: v.multi ? String(v.elecUpi || '').trim() : '', floorUpi: v.multi ? floorUpi : {} } };
+      return { pay: { upiId: v.upiId, payee: v.payee, phone: phone10(v.phone), bank: v.bank, email: String(v.email || '').trim(), multi: !!v.multi, elecUpi: v.multi ? String(v.elecUpi || '').trim() : '' } };
     }, p.upiId ? `<a class="btn" href="${esc(payLink(1, 'Test'))}" target="_blank" rel="noopener">${ico('qr', 'sm')} ${esc(t('Test pay link'))}</a>` : '')}
+    ${upiPlanCard()}
     ${orgEnabled('cashfree') ? `    <div class="card" style="margin-top:16px">
       <h3>${ico('rupee', 'sm')} ${esc(t('Cashfree Multi-Owner Settlement (Easy Split)'))}</h3>
       <p class="muted sm" style="margin:4px 0 12px">${esc(t('Direct bank settlement: Rent collected via Cashfree UPI is automatically split and settled into your verified bank account.'))}</p>

@@ -1098,14 +1098,15 @@ function advPaidAhead(resId) {
 // The app is at the root of its address (https://app.example.com/), whichever page is open.
 const appUrl = () => location.origin + '/';
 const baseUrl = () => location.origin + '/';
-// Several UPI accounts (Settings > Hostel details & UPI > "Use different UPI IDs"): rent follows the resident's floor,
-// electricity has its own ID. With the switch off, the one UPI ID is used for everything, as before.
+// Several UPI accounts (Settings > Hostel details & UPI > "Use different UPI IDs"), set per floor and, where needed,
+// per room. Rent: the room's own -> its floor's -> the main UPI ID. Electricity: the room's own -> its floor's ->
+// the default electricity UPI ID -> the main UPI ID. With the switch off, the one UPI ID is used for everything.
 function upiFor(r, kind = 'rent') {
   const p = S().pay || {};
   if (!p.multi) return p.upiId || '';
-  if (kind === 'elec') return p.elecUpi || p.upiId || '';
-  const room = r && roomById(r.roomId), fl = room && room.floor;
-  return (p.floorUpi && fl && p.floorUpi[fl]) || p.upiId || '';
+  const room = r && roomById(r.roomId), fl = room && room.floor, own = (room && p.roomUpi && p.roomUpi[room.id]) || {};
+  if (kind === 'elec') return own.elec || (fl && p.floorElecUpi && p.floorElecUpi[fl]) || p.elecUpi || p.upiId || '';
+  return own.rent || (fl && p.floorUpi && p.floorUpi[fl]) || p.upiId || '';
 }
 // What one resident has to pay, grouped by the UPI ID it goes to. One group normally; two (Rent / Electricity)
 // when electricity is paid to a different account than the rent.
