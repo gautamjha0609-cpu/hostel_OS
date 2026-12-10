@@ -77,7 +77,7 @@ function activeRulesSummaryCard() {
   const elecDesc = s.elec.pricing === 'slab' ? t('Slab-based tiered pricing') : t('Fixed ₹{r}/unit', { r: s.elec.rate });
   const messDesc = { included: t('Included in rent'), compulsory: t('Compulsory (₹{f}/mo)', { f: s.mess.monthlyFee }), optional: t('Optional (₹{f}/mo)', { f: s.mess.monthlyFee }), per_meal: t('Per-meal billing') }[s.mess.billing || 'included'];
   const depDesc = s.deposit.enabled === false ? t('No security deposit') : s.deposit.mode === 'rent_multiple' ? t('{m}x Monthly rent', { m: s.deposit.rentMultiplier || 1 }) : s.deposit.mode === 'fixed' ? inr(s.deposit.fixedAmount || 0) : s.deposit.mode === 'per_bed' ? t('Set per room / bed') : t('Typed at check-in');
-  const lateDesc = s.lateFee.on ? (s.lateFee.mode === 'daily' ? t('₹{a}/day (cap ₹{c})', { a: s.lateFee.dailyAmount || 50, c: s.lateFee.maxCap || 1000 }) : inr(s.lateFee.amount || 200)) : t('Disabled');
+  const lateDesc = s.lateFee.on ? (s.lateFee.mode === 'daily' || s.lateFee.mode === 'daily_all' ? t('₹{a}/day (cap ₹{c})', { a: s.lateFee.dailyAmount || 50, c: s.lateFee.maxCap || 1000 }) : inr(s.lateFee.amount || 200)) : t('Disabled');
 
   const cell = (l, v) => `<div><small>${esc(t(l))}</small><b>${esc(v)}</b></div>`;
   const wide = typeof matchMedia === 'function' && matchMedia('(min-width:720px)').matches;
@@ -117,8 +117,8 @@ function settingSummary(k) {
   return {
     property: s.pay.upiId ? `UPI: ${s.pay.upiId}` : t('Add your UPI ID to send pay links'),
     pay: s.pay.upiId ? `UPI: ${s.pay.upiId}` : t('Add your UPI ID to send pay links'),
-    rent: s.rent.model === 'joining_date' ? t('Joining-date cycle · Due in {d} days', { d: s.rent.dueDays || 5 }) : t('Due on day {d} · late fee {f} after {g} days', { d: s.rent.day, f: s.lateFee.on ? (s.lateFee.mode === 'daily' ? inr(s.lateFee.dailyAmount) + '/d' : inr(s.lateFee.amount)) : t('off'), g: s.lateFee.graceDays ?? 5 }),
-    deposits_late: t('Deposit: {m} · Late fee: {l}', { m: s.deposit.enabled === false ? t('off') : t(DEPOSIT_RULE_LABEL[s.deposit.mode] || 'Entered at check-in'), l: s.lateFee.on ? (s.lateFee.mode === 'daily' ? inr(s.lateFee.dailyAmount) + '/d' : inr(s.lateFee.amount)) : t('off') }),
+    rent: s.rent.model === 'joining_date' ? t('Joining-date cycle · Due in {d} days', { d: s.rent.dueDays || 5 }) : t('Due on day {d} · late fee {f} after {g} days', { d: s.rent.day, f: s.lateFee.on ? ((s.lateFee.mode === 'daily' || s.lateFee.mode === 'daily_all') ? inr(s.lateFee.dailyAmount) + '/d' : inr(s.lateFee.amount)) : t('off'), g: s.lateFee.graceDays ?? 5 }),
+    deposits_late: t('Deposit: {m} · Late fee: {l}', { m: s.deposit.enabled === false ? t('off') : t(DEPOSIT_RULE_LABEL[s.deposit.mode] || 'Entered at check-in'), l: s.lateFee.on ? ((s.lateFee.mode === 'daily' || s.lateFee.mode === 'daily_all') ? inr(s.lateFee.dailyAmount) + '/d' : inr(s.lateFee.amount)) : t('off') }),
     elec_utils: s.elec.pricing === 'slab' ? t('Tiered slab rates · {s}', { s: t(s.elec.sharing) }) : t('₹{r}/unit · {f} free units per {m}', { r: s.elec.rate, f: s.elec.freeUnits, m: t(s.elec.freeMode === 'room' ? 'room' : 'resident') }),
     elec: t('₹{r}/unit · {f} free units per {m}', { r: s.elec.rate, f: s.elec.freeUnits, m: t(s.elec.freeMode === 'room' ? 'room' : 'resident') }),
     mess_food: { included: t('Included in rent'), compulsory: t('Compulsory (₹{f}/mo)', { f: s.mess.monthlyFee }), optional: t('Optional (₹{f}/mo)', { f: s.mess.monthlyFee }), per_meal: t('Per-meal billing') }[s.mess.billing || 'included'],
@@ -500,14 +500,16 @@ const SETTINGS_PAGES = {
         { type: 'section', label: 'Late Fee & Penalty Rules' },
         { name: 'late_on', label: 'Enable automatic late fees on overdue bills', type: 'checkbox', value: late.on !== false, full: true },
         { name: 'late_mode', label: 'Late fee calculation mode', type: 'select', full: true, value: late.mode || 'fixed', showIf: v => v.late_on,
+          info: t('Example: due on the 5th, 5 grace days, paid on the 12th (7 days late). After grace days: 2 days charged. Grace days counted too: 7 days charged.'),
           options: [
             { v: 'fixed', l: t('One fixed fee per bill') },
-            { v: 'daily', l: t('Fee for every late day') },
+            { v: 'daily', l: t('Fee for every late day (after grace days)') },
+            { v: 'daily_all', l: t('Fee for every late day (grace days counted too)') },
             { v: 'percentage', l: t('% of the unpaid amount') }
           ]
         },
         { name: 'late_amount', label: 'Late fee per overdue bill, charged once (₹)', type: 'number', min: 0, max: 100000, value: late.amount || 200, showIf: v => v.late_on && v.late_mode === 'fixed' },
-        { name: 'dailyAmount', label: 'Late fee for each day past the grace period (₹/day)', type: 'number', min: 0, max: 10000, value: late.dailyAmount || 50, showIf: v => v.late_on && v.late_mode === 'daily' },
+        { name: 'dailyAmount', label: 'Late fee per late day (₹/day)', type: 'number', min: 0, max: 10000, value: late.dailyAmount || 50, showIf: v => v.late_on && (v.late_mode === 'daily' || v.late_mode === 'daily_all') },
         { name: 'percentage', label: 'Late fee as % of the unpaid balance', type: 'number', min: 0, max: 20, step: 0.1, value: late.percentage || 2, showIf: v => v.late_on && v.late_mode === 'percentage' },
         { name: 'graceDays', label: 'Late fee starts this many days after the due date', type: 'number', min: 0, max: 30, value: late.graceDays != null ? late.graceDays : 5, showIf: v => v.late_on },
         { name: 'maxCap', label: 'Maximum penalty cap (₹)', type: 'number', min: 0, max: 1000000, value: late.maxCap || 1000, showIf: v => v.late_on }

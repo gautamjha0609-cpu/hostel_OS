@@ -2026,6 +2026,10 @@ function calcLateFee({ invoice, todayDate = today(), lateSettings } = {}) {
     case 'daily':
       rawAmount = (cfg.dailyAmount || 50) * chargeableDays;
       break;
+    // once the grace period is over, the grace days are charged too (every day from the due date)
+    case 'daily_all':
+      rawAmount = (cfg.dailyAmount || 50) * daysOverdue;
+      break;
     case 'percentage':
       rawAmount = round2((balance * (cfg.percentage || 2)) / 100);
       break;
