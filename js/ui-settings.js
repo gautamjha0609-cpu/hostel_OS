@@ -280,6 +280,26 @@ function upiQrBox(upi) {
     <div class="sm" style="margin-top:6px"><b>${esc(upi)}</b></div>
     <div class="muted xs" style="max-width:320px;margin:4px auto 0">${esc(t('Scan with any UPI app. It shows the name of the account this UPI ID belongs to - check that it is the right one. Paying the ₹1 is optional.'))}</div></div>`;
 }
+// The QR test opens in its own overlay above whatever is open (the bulk panel keeps its values underneath).
+// Closes with the X, a tap outside, or Esc.
+function upiQrOverlay(upi, title) {
+  const old = document.getElementById('upiQrOv'); if (old) old.remove();
+  const ov = document.createElement('div');
+  ov.id = 'upiQrOv'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', t('Test UPI ID'));
+  ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:16px;background:rgba(15,23,42,.55);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)';
+  ov.innerHTML = `<div class="card" style="position:relative;width:min(360px,100%);max-height:calc(100dvh - 32px);overflow:auto;margin:0;padding:18px 18px 14px;border-radius:20px;box-shadow:0 20px 60px rgba(0,0,0,.35)">
+    <button type="button" class="btn sm" data-ov-x aria-label="${esc(t('Close'))}" style="position:absolute;top:10px;right:10px;border-radius:99px;width:36px;height:36px;padding:0">${ico('x', 'sm')}</button>
+    <div style="font-weight:700;font-size:16px;padding-right:40px">${esc(t('Test UPI ID'))}</div>
+    ${title ? `<div class="muted sm" style="margin-top:2px">${esc(title)}</div>` : ''}
+    ${upiQrBox(upi)}
+    <button type="button" class="btn block" data-ov-x style="margin-top:6px">${esc(t('Close'))}</button></div>`;
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } };
+  ov.addEventListener('click', e => { if (e.target === ov || (e.target.closest && e.target.closest('[data-ov-x]'))) { e.preventDefault(); e.stopPropagation(); close(); } });
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(ov);
+  const xb = ov.querySelector('[data-ov-x]'); if (xb) xb.focus();
+}
 const upiCell = (upi, fallbackLabel) => upi ? `<code style="word-break:break-all">${esc(upi)}</code>` : `<span class="muted">${esc(fallbackLabel)}</span>`;
 function upiPlanCard() {
   const p = S().pay || {}, groups = upiFloors();
@@ -306,7 +326,7 @@ function upiPlanCard() {
     </div>
   </div>`;
 }
-A.upiqr = el => sheet(t('Test UPI ID'), upiQrBox(el.dataset.u));
+A.upiqr = el => upiQrOverlay(el.dataset.u, '');
 // Step 1: which floors, which UPI IDs
 A.upibulk = () => {
   const p = S().pay || {}, groups = upiFloors();
@@ -330,7 +350,7 @@ A.upibulk = () => {
 };
 // one floor's rooms straight away (its current UPI IDs, rooms keep their own)
 A.upiedit = el => { const p = S().pay || {}, fl = el.dataset.fl; upiRoomsStep([fl], (p.floorUpi || {})[fl] || '', (p.floorElecUpi || {})[fl] || '', true); };
-// Step 2: every room, filled in; change any; Test shows the QR right under the room
+// Step 2: every room, filled in; change any; Test opens the QR in its own window
 function upiRoomsStep(fls, rentFloor, elecFloor, keep) {
   const p = S().pay || {}, own = p.roomUpi || {};
   const effRent = rentFloor || p.upiId || '', effElec = elecFloor || p.elecUpi || p.upiId || '';
@@ -345,8 +365,7 @@ function upiRoomsStep(fls, rentFloor, elecFloor, keep) {
       <div class="tbl-wrap" style="overflow:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line);border-radius:8px;max-height:60vh">
         <table class="tbl" style="min-width:760px;width:100%;font-size:13px">
           <thead><tr style="position:sticky;top:0;z-index:2"><th style="text-align:left">${esc(t('Floor'))}</th><th style="text-align:left">${esc(t('Room'))}</th><th style="text-align:left">${esc(t('Rent UPI ID'))}</th><th style="text-align:left">${esc(t('Electricity UPI ID'))}</th><th>${esc(t('Status'))}</th></tr></thead>
-          <tbody>${list.map((x, i) => `<tr data-row="${i}"><td style="white-space:nowrap">${esc(x.fl || t('No floor'))}</td><td style="white-space:nowrap"><b>${esc(x.r.no)}</b></td><td>${cell('rent', x, i)}</td><td>${cell('elec', x, i)}</td><td class="upi-st" data-i="${i}" style="text-align:center">${status(x)}</td></tr>
-            <tr class="upi-qr-row" data-i="${i}" hidden><td colspan="5"></td></tr>`).join('')}</tbody>
+          <tbody>${list.map((x, i) => `<tr data-row="${i}"><td style="white-space:nowrap">${esc(x.fl || t('No floor'))}</td><td style="white-space:nowrap"><b>${esc(x.r.no)}</b></td><td>${cell('rent', x, i)}</td><td>${cell('elec', x, i)}</td><td class="upi-st" data-i="${i}" style="text-align:center">${status(x)}</td></tr>`).join('')}</tbody>
         </table>
       </div>` }],
     onSubmit: async () => {
@@ -378,11 +397,8 @@ function upiRoomsStep(fls, rentFloor, elecFloor, keep) {
     root.addEventListener('click', e => {
       const b = e.target.closest && e.target.closest('.upi-test'); if (!b) return;
       e.preventDefault();
-      const i = +b.dataset.i, row = root.querySelector(`.upi-qr-row[data-i="${i}"]`), inp = root.querySelector(`.upi-in2[data-i="${i}"][data-k="${b.dataset.k}"]`);
-      const same = !row.hidden && row.dataset.k === b.dataset.k;
-      row.hidden = same; row.dataset.k = b.dataset.k;
-      // pinned to the left edge so the whole QR stays in view however far the table is scrolled sideways
-      if (!same) row.firstElementChild.innerHTML = `<div style="position:sticky;left:0;width:min(340px,calc(100vw - 64px))"><div class="sm muted" style="text-align:center">${esc(t('Room {n} · {k}', { n: list[i].r.no, k: t(b.dataset.k === 'rent' ? 'Rent' : 'Electricity') }))}</div>${upiQrBox(String(inp.value || '').trim())}</div>`;
+      const i = +b.dataset.i, inp = root.querySelector(`.upi-in2[data-i="${i}"][data-k="${b.dataset.k}"]`);
+      upiQrOverlay(String(inp.value || '').trim(), t('Room {n} · {k}', { n: list[i].r.no, k: t(b.dataset.k === 'rent' ? 'Rent' : 'Electricity') }));
     });
   }, 50);
 }
