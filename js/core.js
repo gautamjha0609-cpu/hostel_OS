@@ -830,14 +830,14 @@ function loadScript(src) {
 
 // QR code as inline SVG. The library is fetched on first use; the screen redraws once it lands.
 function qrSvg(text, cell = 5) {
-  if (typeof qrcode !== 'function') {
+  if (typeof qrcode !== 'function' || typeof brandQr !== 'function') {
     // the QR can sit in a pop-up sheet as well as in the page, so every waiting placeholder is filled in place once the library is here
-    loadScript('/vendor/qrcode.js').then(() => document.querySelectorAll('.qr-loading').forEach(el => { el.outerHTML = qrSvg(el.dataset.t || '', +el.dataset.c || cell); }))
+    // (qrcode = the encoder, qr-brand = the RahoMate look: Sarvlekh mark in the centre, high error correction)
+    Promise.all([typeof qrcode === 'function' || loadScript('/vendor/qrcode.js'), typeof brandQr === 'function' || loadScript('/js/qr-brand.js')]).then(() => document.querySelectorAll('.qr-loading').forEach(el => { el.outerHTML = qrSvg(el.dataset.t || '', +el.dataset.c || cell); }))
       .catch(() => document.querySelectorAll('.qr-loading').forEach(el => { el.innerHTML = '<span class="muted sm">QR could not load. Use the pay button instead.</span>'; }));
     return `<div class="qr-loading" data-t="${esc(text)}" data-c="${cell}" style="min-height:160px;display:grid;place-items:center"><span class="spin"></span></div>`;
   }
-  const q = qrcode(0, 'M'); q.addData(text); q.make();
-  return q.createSvgTag({ cellSize: cell, margin: 2, scalable: true });
+  return brandQr(text);
 }
 
 /* Every file picker shows what was picked: a "View" link that opens the file itself in a new tab (so the

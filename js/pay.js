@@ -65,8 +65,11 @@
     paymentResult: null
   };
 
+  // the RahoMate QR look (Sarvlekh mark in the centre); the plain QR is used until it has loaded
+  (function () { if (typeof brandQr === 'function') return; var me = document.currentScript && document.currentScript.src, s = document.createElement('script'); s.src = '/js/qr-brand.js' + ((/\?v=[^&]+/.exec(me || '') || [''])[0]); s.onload = function () { try { if (document.querySelector('#box svg')) render(); } catch (e) { /* not drawn yet */ } }; document.head.appendChild(s); })();
   function renderQrSvg(text) {
     if (typeof qrcode === 'undefined') return '';
+    if (typeof brandQr === 'function') { try { return brandQr(text); } catch (_) { /* fall back to the plain one */ } }
     try {
       var c = qrcode(0, 'M');
       c.addData(text);

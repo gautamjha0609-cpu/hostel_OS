@@ -26,8 +26,11 @@
     return fetch('/api/public?sub=onboarding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: action, id: ONB, t: TOKEN }, extra || {})) })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || 'Something went wrong. Please try again.'); return j; }); });
   }
+  // the RahoMate QR look (Sarvlekh mark in the centre); the plain QR is used until it has loaded
+  (function () { if (typeof brandQr === 'function') return; var me = document.currentScript && document.currentScript.src, s = document.createElement('script'); s.src = '/js/qr-brand.js' + ((/\?v=[^&]+/.exec(me || '') || [''])[0]); s.onload = function () { try { if (document.querySelector('#box svg')) render(); } catch (e) { /* not drawn yet */ } }; document.head.appendChild(s); })();
   function qr(text) {
     if (typeof qrcode === 'undefined' || !text) return '';
+    if (typeof brandQr === 'function') { try { return brandQr(text); } catch (e) { /* fall back to the plain one */ } }
     try { var c = qrcode(0, 'M'); c.addData(text); c.make(); return c.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } catch (e) { return ''; }
   }
   function card(inner) { box.innerHTML = '<img class="logo" src="icons/icon.svg" alt="RahoMate" width="72" height="72"><div class="unit">A Unit of Sarvlekh</div><div class="card" style="text-align:center">' + inner + '</div>'; bind(); }
