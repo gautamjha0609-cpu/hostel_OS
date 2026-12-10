@@ -34,6 +34,19 @@
   function bind() {
     var b = document.getElementById('onb-pay'); if (b) b.onclick = startPay;
     var c = document.getElementById('onb-check'); if (c) c.onclick = function () { st.polls = 0; check(true); };
+    var u = document.getElementById('onb-utr-go'); if (u) u.onclick = sendUtr;
+    var cp = document.getElementById('onb-upi-copy'); if (cp) cp.onclick = function () { try { navigator.clipboard.writeText((st.upi || {}).id || ''); cp.textContent = 'Copied'; } catch (e) { /* old browser */ } };
+  }
+  // Manual UPI (temporary, while the gateway is off): the UTR goes to the Super Admin, who approves it
+  function sendUtr() {
+    var inp = document.getElementById('onb-utr'), msg = document.getElementById('onb-utr-msg'), go = document.getElementById('onb-utr-go');
+    var v = String(inp && inp.value || '').replace(/\s/g, '').toUpperCase();
+    if (!/^[A-Z0-9]{6,30}$/.test(v)) { msg.textContent = 'Enter the UTR / transaction ID from your UPI app (usually 12 digits).'; return; }
+    go.disabled = true; inp.disabled = true; go.textContent = 'Sending…'; msg.textContent = '';
+    api('utr', { order_id: orderId, utr: v }).then(function (r) {
+      if (r.result === 'already_paid') { st.status = 'PAID'; return load(); }
+      st.utr = r.utr || v; st.status = 'UTR_SENT'; render();
+    }).catch(function (e) { go.disabled = false; inp.disabled = false; go.textContent = 'Submit UTR'; msg.textContent = e.message; });
   }
 
   function render() {
@@ -48,6 +61,27 @@
       card('<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
         '<h3 style="color:#1a8f3c;line-height:1.4">' + esc(i.payment_status === 'waived' ? 'Your registration has been received. Your room will be allocated shortly.' : DONE_MSG) + '</h3>');
       return installCard();
+    }
+    if (st.status === 'UTR_SENT') {
+      card('<div style="margin:18px 0"><svg viewBox="0 0 24 24" style="width:56px;height:56px;color:#1a8f3c;display:block;margin:0 auto" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
+        '<h3 style="color:#1a8f3c;line-height:1.4">Thank you! Your payment details have been received.</h3>' +
+        (st.utr ? '<p class="hint">UTR: <b>' + esc(st.utr) + '</b></p>' : '') +
+        '<p style="margin-top:10px">Your payment will be verified shortly. Once it is approved you will get a confirmation e-mail with your invoice, your onboarding will start and your room will be allocated.</p>');
+      return installCard();
+    }
+    if (st.status === 'UPI') {
+      var u = st.upi || {}, q = 'pa=' + encodeURIComponent(u.id || '') + '&pn=' + encodeURIComponent(u.name || 'RahoMate') + '&am=' + Number(st.amount || i.amount || 0).toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('PV fee ' + String(orderId).slice(-6));
+      var link = function (label, uri, bg) { return '<a class="btn block" style="background:' + bg + ';color:#fff;margin-top:8px" href="' + esc(uri) + '">' + esc(label) + '</a>'; };
+      return card(head + '<div class="big" style="margin:14px 0 4px;font-weight:700">' + inr(st.amount || i.amount) + '</div>' +
+        '<div class="hint" style="margin-bottom:6px">Pay this amount to the UPI ID below, then enter the UTR.</div>' +
+        link('Pay with Google Pay', 'tez://upi/pay?' + q, '#1a73e8') + link('Pay with PhonePe', 'phonepe://pay?' + q, '#5f259f') + link('Pay with Paytm', 'paytmmp://pay?' + q, '#00baf2') + link('Pay with any UPI app', 'upi://pay?' + q, '#0f766e') +
+        '<div style="margin:14px auto;max-width:220px">' + qr('upi://pay?' + q) + '</div><div class="hint">Or scan this QR with any UPI app</div>' +
+        '<p style="margin:10px 0 0">UPI ID: <b>' + esc(u.id) + '</b> <button type="button" class="btn sm" id="onb-upi-copy" style="margin-left:6px">Copy</button></p>' +
+        '<div style="text-align:left;margin-top:18px;padding-top:14px;border-top:1px solid rgba(0,0,0,.08)"><label for="onb-utr" style="font-weight:700;display:block;margin-bottom:6px">After paying, enter the UTR / transaction ID</label>' +
+        '<input id="onb-utr" inputmode="text" autocomplete="off" maxlength="30" placeholder="e.g. 412345678901" style="width:100%;padding:12px;border-radius:10px;border:1px solid rgba(0,0,0,.18);font-size:16px">' +
+        '<div class="hint" style="margin-top:6px">Find it in your UPI app under the payment details (12-digit UTR / UPI Ref No.).</div>' +
+        '<div id="onb-utr-msg" style="color:#b91c1c;margin-top:6px"></div>' +
+        '<button class="btn primary block" id="onb-utr-go" style="margin-top:10px">Submit UTR</button></div>');
     }
     if (st.status === 'CHECKOUT') {
       var p = st.upi || {}, any = p.default || p.gpay || p.phonepe || p.paytm || '';
@@ -72,6 +106,10 @@
     api('pay', { type: TYPE }).then(function (o) {
       if (o.already_paid || o.not_required) { st.status = 'PAID'; return load(); }
       orderId = o.order_id; st.amount = o.amount;
+      if (o.manual) {
+        try { history.replaceState(null, '', location.pathname + '?onb=' + encodeURIComponent(ONB) + '&t=' + encodeURIComponent(TOKEN) + '&order_id=' + encodeURIComponent(orderId) + (TYPE === 'renewal' ? '&type=renewal' : '')); } catch (e) { /* ignore */ }
+        st.upi = o.upi; st.utr = o.utr || ''; st.status = o.utr_pending ? 'UTR_SENT' : 'UPI'; return render();
+      }
       try { history.replaceState(null, '', location.pathname + '?onb=' + encodeURIComponent(ONB) + '&t=' + encodeURIComponent(TOKEN) + '&order_id=' + encodeURIComponent(orderId) + (TYPE === 'renewal' ? '&type=renewal' : '')); } catch (e) { /* ignore */ }
       return fetch('/api/public?sub=pay_session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payment_session_id: o.payment_session_id, channel: 'intent' }) })
         .then(function (r) { return r.json().catch(function () { return null; }); }).catch(function () { return null; })
@@ -89,6 +127,7 @@
     st.polls++;
     api('verify', { order_id: orderId }).then(function (r) {
       if (r.status === 'paid') { st.status = 'PAID'; clearTimeout(st.timer); return load(); }
+      if (r.manual) { clearTimeout(st.timer); st.polls = 99; return startPay(); }
       if (r.status === 'duplicate') { st.status = 'PAID'; return load(); }
       if (['failed', 'cancelled', 'expired'].indexOf(r.status) >= 0) { st.status = 'FAILED'; st.msg = 'The payment was ' + r.status + '. No money was taken for this attempt.'; return render(); }
       var m = document.getElementById('onb-msg'); if (m && manual) m.textContent = 'Not confirmed by the bank yet. If money was debited it is confirmed automatically, usually within minutes.';
@@ -99,6 +138,7 @@
     return api('status').then(function (i) {
       st.info = i; st.amount = st.amount || i.amount;
       if (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived')) st.status = 'PAID';
+      else if (i.utr_pending && st.status !== 'FAILED') st.status = 'UTR_SENT';
       else if (orderId && st.status !== 'FAILED') { st.status = 'CHECKOUT'; poll(); }
       else if (st.status === 'LOADING') st.status = 'READY';
       if (st.status === 'READY' && GO) { GO = false; return startPay(); }

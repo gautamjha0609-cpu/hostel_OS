@@ -1220,7 +1220,7 @@ async function onboarding(req, res) {
   if (b.action === 'status') {
     const [[h], pays, s] = await Promise.all([
       rest('hostels', `?id=eq.${o.hostel_id}&select=name`),
-      rest('resident_onboarding_payments', `?onboarding_id=eq.${o.id}&order=created_at.desc&limit=5&select=id,status,amount,gateway_payment_id,paid_at,payment_type`),
+      rest('resident_onboarding_payments', `?onboarding_id=eq.${o.id}&order=created_at.desc&limit=5&select=id,status,amount,gateway_payment_id,paid_at,payment_type,gateway,bank_reference`),
       Onb.settingsFor(o.hostel_id),
     ]);
     return res.status(200).json({
@@ -1228,9 +1228,18 @@ async function onboarding(req, res) {
       payment_status: o.payment_status, admission_status: o.admission_status, registration_status: o.registration_status,
       pv_form_status: o.pv_form_status, documents_status: o.documents_status,
       last: pays.map(p => ({ order_id: p.id, status: p.status, amount: Number(p.amount), txn: p.status === 'paid' ? p.gateway_payment_id : null, paid_at: p.paid_at, type: p.payment_type })),
+      // manual UPI (temporary): a UTR sent and waiting for the Super Admin
+      utr_pending: pays.some(p => p.gateway === 'upi_manual' && p.status === 'pending' && p.bank_reference),
     });
   }
   if (b.action === 'pay') return res.status(200).json({ ok: true, ...(await Onb.openOrder({ onboardingId: o.id, type: b.type === 'renewal' ? 'renewal' : 'onboarding', baseUrl: base, token: b.t })) });
+  // manual UPI (temporary): the UTR from the resident's UPI app; the Super Admin approves it
+  if (b.action === 'utr') {
+    const p = await Onb.getOrder(b.order_id);
+    if (!p || p.onboarding_id !== o.id) throw new HttpError(404, 'Payment not found');
+    try { return res.status(200).json({ ok: true, ...(await Onb.submitUtr(p.id, b.utr)) }); }
+    catch (e) { throw e.status && e.status < 500 ? e : new HttpError(400, String(e.message || 'Could not save the UTR').replace(/^.*?:\s*/, '').slice(0, 160)); }
+  }
   if (b.action === 'verify') {
     const p = await Onb.getOrder(b.order_id);
     if (!p || p.onboarding_id !== o.id) throw new HttpError(404, 'Payment not found');

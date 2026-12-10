@@ -590,7 +590,25 @@ PAGES['admin-onb'] = {
   title: 'Police verification fee', ...wfSuper,
   render() {
     const tab = curTab('onbt', 'settings');
-    const tabs = seg('onbt', [['settings', 'Settings'], ['payments', 'Payments'], ['checklist', 'Document checklist']], 'settings');
+    const tabs = seg('onbt', [['settings', 'Settings'], ['upi', 'UPI approvals'], ['payments', 'Payments'], ['checklist', 'Document checklist']], 'settings');
+    // Manual UPI (temporary, while the gateway is off): UTRs sent by residents, approved here
+    if (tab === 'upi') {
+      const set = wfGet('onbset', 'x', () => WF.call('onb_settings_get')), q = wfGet('onbupi', 'x', () => WF.call('onb_manual_list'));
+      if (q.error) return wfErr('Police verification fee', q.error);
+      if (!q.data || !set.data) return wfWait('Police verification fee');
+      const g = set.data.find(x => !x.hostel_id) || {}, manual = g.pay_mode === 'manual_upi';
+      return `${head('Police verification fee', '', btn('Refresh', 'onbupirefresh', '', 'sm', 'sync'))}${tabs}
+        ${manual ? `<div class="note">${ico('rupee', 'sm')} ${esc(t('Manual UPI is ON: residents pay {u} and enter the UTR. Check each UTR in your bank / UPI app, then approve it. Approving sends the confirmation e-mail with the invoice and gives the application to the hostel.', { u: g.upi_id || '' }))}</div>`
+          : `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Payments go through the gateway now. Switch to Manual UPI in Settings → All PGs if the gateway is not working.'))}</div>`}
+        ${table([
+          { h: 'Sent', f: r => nw(fmtTs(r.submitted_at)) },
+          { h: 'Resident', f: r => `<b style="white-space:nowrap">${esc(r.name || '—')}</b><div class="muted sm">${esc(r.phone || '')}</div>` },
+          { h: 'PG', f: r => nw(esc(r.pg)) },
+          { h: 'Amount', f: r => nw(`<b>${inr(r.amount)}</b>`) },
+          { h: 'UTR', f: r => `<code style="white-space:nowrap;font-size:14px">${esc(r.utr)}</code>` },
+          { h: '', acts: true, f: r => btn('Approve', 'onbupiok', `data-id="${esc(r.order_id)}" data-utr="${esc(r.utr)}" data-amt="${esc(r.amount)}" data-n="${esc(r.name)}"`, 'sm primary', 'check') + btn('Reject', 'onbupino', `data-id="${esc(r.order_id)}" data-utr="${esc(r.utr)}"`, 'sm bad') },
+        ], q.data, { key: 'oupi', emptyT: 'No UTR waiting for approval' })}`;
+    }
     if (tab === 'settings') {
       const s = wfGet('onbset', 'x', () => WF.call('onb_settings_get'));
       if (s.error) return wfErr('Police verification fee', s.error);
@@ -601,7 +619,8 @@ PAGES['admin-onb'] = {
         : !r.fee_enabled ? t('ON · no fee') : `${t('ON')} · ${inr(r.amount)} ${t(r.frequency === 'annual' ? 'every year' : 'one-time')}`;
       return `${head('Police verification fee')}${tabs}
         ${!g.enabled ? `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Police verification by HostelOS is OFF for new residents.'))}</div>` : !g.fee_enabled ? `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Police verification is ON but no fee is charged. Open "All PGs" to set the fee.'))}</div>` : ''}
-        ${group('All PGs', li({ icon: 'shield', ic: g.enabled ? 'ok' : 'warn', t: t('Police verification fee'), d: line(g), act: 'onbedit', attrs: 'data-h=""' }), t('New residents (QR and owner check-in) pay this fee by QR; residents whose verification is already done upload their certificate instead and pay nothing.'))}
+        ${g.pay_mode === 'manual_upi' ? `<div class="note">${ico('rupee', 'sm')} ${esc(t('Collected by manual UPI to {u} (temporary). Approve the UTRs in the "UPI approvals" tab.', { u: g.upi_id || '' }))}</div>` : ''}
+        ${group('All PGs', li({ icon: 'shield', ic: g.enabled ? 'ok' : 'warn', t: t('Police verification fee'), d: line(g) + ' · ' + t(g.pay_mode === 'manual_upi' ? 'Manual UPI' : 'Payment gateway'), act: 'onbedit', attrs: 'data-h=""' }), t('New residents (QR and owner check-in) pay this fee by QR; residents whose verification is already done upload their certificate instead and pay nothing.'))}
         ${group('Different fee for a PG', over.map(r => li({ icon: 'building', ic: 'mute', t: HN.get(r.hostel_id) || r.hostel_id, d: line(r), act: 'onbedit', attrs: `data-h="${r.hostel_id}"` })).join('') || `<div class="li noic"><span class="body muted">${esc(t('None — every PG uses the fee above.'))}</span></div>`)}
         <div style="margin-top:10px">${btn('Set a different fee for one PG', 'onbedit', 'data-h="new"', 'sm', 'plus')}</div>`;
     }
@@ -643,11 +662,18 @@ A.onbedit = el => {
       { name: 'renewal_enabled', label: 'Collect the yearly renewal', type: 'checkbox', value: !!cur.renewal_enabled },
       { name: 'renewal_amount', label: 'Renewal fee (₹, empty = same fee)', type: 'number', min: 1, step: 0.01, value: cur.renewal_amount == null ? '' : cur.renewal_amount },
       { name: 'renewal_grace_days', label: 'Days allowed to renew', type: 'number', min: 0, max: 365, value: cur.renewal_grace_days },
+      ...(!isNew && !hid ? [
+        { name: 'pay_mode', label: 'How residents pay the fee', type: 'select', value: cur.pay_mode || 'gateway', options: [{ v: 'gateway', l: 'Payment gateway (Cashfree)' }, { v: 'manual_upi', l: 'Manual UPI + UTR (temporary)' }], full: true,
+          info: t('Manual UPI: residents pay your UPI ID and enter the UTR; you approve it in "UPI approvals". The gateway stays set up - switch back any time.') },
+        { name: 'upi_id', label: 'UPI ID that receives the fee', value: cur.upi_id || '', placeholder: 'name@okicici' },
+        { name: 'upi_name', label: 'Name shown in the UPI app', value: cur.upi_name || '', placeholder: 'RahoMate' },
+      ] : []),
     ],
-    onChange: (v, form) => { showField(form, 'renewal_enabled', v.frequency === 'annual'); showField(form, 'renewal_amount', v.frequency === 'annual' && v.renewal_enabled); showField(form, 'renewal_grace_days', v.frequency === 'annual' && v.renewal_enabled); },
+    onChange: (v, form) => { showField(form, 'upi_id', v.pay_mode === 'manual_upi'); showField(form, 'upi_name', v.pay_mode === 'manual_upi'); showField(form, 'renewal_enabled', v.frequency === 'annual'); showField(form, 'renewal_amount', v.frequency === 'annual' && v.renewal_enabled); showField(form, 'renewal_grace_days', v.frequency === 'annual' && v.renewal_enabled); },
     danger: hid ? { label: 'Remove PG rule', run: async () => { await WF.call('onb_settings_delete', { hostel_id: hid }); closeModal(); wfDrop('onbset'); render(); } } : null,
     onSubmit: async v => {
       if (!(v.amount >= 1)) return t('Enter the fee in rupees');
+      if (v.pay_mode === 'manual_upi' && !String(v.upi_id || '').trim()) return t('Enter the UPI ID that receives the fee');
       // the fee is always charged and the PV form + papers are always part of it (the old separate switches)
       try { await WF.call('onb_settings_save', { hostel_id: isNew ? v.hostel : hid || null, ...v, fee_enabled: true, pv_required: true, pv_retention_days: cur.pv_retention_days || 180, renewal_amount: isNaN(v.renewal_amount) ? null : v.renewal_amount }); } catch (e) { return e.message; }
       wfDrop('onbset'); toast(t('Saved'), 'ok'); render();
@@ -655,6 +681,14 @@ A.onbedit = el => {
   });
   setTimeout(() => { const f = $('#mform'); if (f) f.dispatchEvent(new Event('change', { bubbles: true })); }, 0);
 };
+A.onbupirefresh = () => { wfDrop('onbupi'); render(); };
+A.onbupiok = el => confirmBox(t('Approve {n}\'s payment of {a}? Check that UTR {u} is in your bank / UPI app first. The resident gets the confirmation e-mail and invoice, and the hostel gets the application.', { n: el.dataset.n || '', a: inr(+el.dataset.amt || 0), u: el.dataset.utr || '' }),
+  () => wfRun(() => WF.call('onb_manual_approve', { order_id: el.dataset.id }), 'Approved - confirmation e-mail sent'), 'Approve');
+A.onbupino = el => formModal({
+  title: t('Reject UTR {u}', { u: el.dataset.utr || '' }), submit: 'Reject', danger: true,
+  fields: [{ name: 'reason', label: 'Reason (the resident can pay and send a UTR again)', value: 'UTR not found in the bank statement', required: true }],
+  onSubmit: async v => { try { await WF.call('onb_manual_reject', { order_id: el.dataset.id, reason: v.reason }); } catch (e) { return e.message; } closeModal(); wfDrop('onbupi'); toast(t('Rejected'), 'ok'); render(); },
+});
 A.onbrecon = () => wfRun(async () => { const r = await WF.call('onb_reconcile'); toast(t('Checked {c} · paid {p} · closed {x} · e-mails {m}', { c: r.checked || 0, p: r.paid || 0, x: r.closed || 0, m: r.mails || 0 }), 'ok'); });
 A.onbverify = el => wfRun(async () => { const r = await WF.call('onb_verify', { order_id: el.dataset.id }); toast(t('Gateway says: {s}', { s: r.status }), r.status === 'paid' ? 'ok' : 'bad'); });
 A.onbmail = el => wfRun(async () => { const r = await WF.call('onb_email_retry', { order_id: el.dataset.id }); toast(t(r.sent ? 'E-mail sent' : 'E-mail not sent: {e}', { e: r.error || '' }), r.sent ? 'ok' : 'bad'); });
@@ -958,7 +992,7 @@ const DemoWF = {
         case 'agent_unassign': { need(role === 'super'); const x = db.asg.find(a => a.id === b.assignment_id); if (x) x.revoked_at = nowIso(); return { ok: true }; }
         case 'agent_activity': return db.logs.filter(l => l.actor_role === 'agent').slice(-50).reverse();
         case 'onb_settings_get': return db.settings;
-        case 'onb_settings_save': { need(role === 'super'); if (!(+b.amount >= 1)) throw new AppError('Enter the fee in rupees'); const row = { enabled: !!b.enabled, fee_enabled: b.fee_enabled !== false, amount: +b.amount, frequency: b.frequency, renewal_enabled: b.frequency === 'annual' && !!b.renewal_enabled, renewal_amount: b.renewal_amount || null, renewal_grace_days: +b.renewal_grace_days || 15, pv_required: b.pv_required !== false, pv_retention_days: +b.pv_retention_days || 180 }; const cur = db.settings.find(s => (s.hostel_id || null) === (b.hostel_id || null)); if (cur) Object.assign(cur, row); else db.settings.push({ id: uid('s'), hostel_id: b.hostel_id, ...row }); return db.settings; }
+        case 'onb_settings_save': { need(role === 'super'); if (!(+b.amount >= 1)) throw new AppError('Enter the fee in rupees'); const row = { enabled: !!b.enabled, fee_enabled: b.fee_enabled !== false, amount: +b.amount, frequency: b.frequency, renewal_enabled: b.frequency === 'annual' && !!b.renewal_enabled, renewal_amount: b.renewal_amount || null, renewal_grace_days: +b.renewal_grace_days || 15, pv_required: b.pv_required !== false, pv_retention_days: +b.pv_retention_days || 180 }; if (!b.hostel_id && b.pay_mode !== undefined) Object.assign(row, { pay_mode: b.pay_mode === 'manual_upi' ? 'manual_upi' : 'gateway', upi_id: b.upi_id || null, upi_name: b.upi_name || null }); const cur = db.settings.find(s => (s.hostel_id || null) === (b.hostel_id || null)); if (cur) Object.assign(cur, row); else db.settings.push({ id: uid('s'), hostel_id: b.hostel_id, ...row }); return db.settings; }
         case 'onb_settings_delete': need(role === 'super'); db.settings = db.settings.filter(s => s.hostel_id !== b.hostel_id); return { ok: true };
         case 'onb_payments': { need(role === 'super'); let rows = db.pays.slice(); if (b.status) rows = rows.filter(p => p.status === b.status); if (b.hostel_id) rows = rows.filter(p => p.hostel_id === b.hostel_id); if (b.email === 'failed') rows = rows.filter(p => p.email_status === 'failed'); const summary = { paid: db.pays.filter(p => p.status === 'paid').length, paid_amount: db.pays.filter(p => p.status === 'paid').reduce((a, p) => a + p.amount, 0), pending: 0, failed: 0, duplicate: 0, email_failed: db.pays.filter(p => p.email_status === 'failed').length }; return { rows: rows.map(p => { const o = db.onbs.find(x => x.id === p.onboarding_id) || {}; return { ...p, resident_name: o.resident_name, resident_phone: o.resident_phone, hostel_name: hn(p.hostel_id) }; }), summary }; }
         case 'onb_history': return db.pays.filter(p => p.onboarding_id === b.onboarding_id).flatMap(p => [{ event: 'order_created', amount: p.amount, order_id: p.id, created_at: p.created_at, source: 'api' }, { event: 'paid', amount: p.amount, order_id: p.id, gateway_payment_id: p.gateway_payment_id, created_at: p.paid_at, source: p.verified_via }, { event: p.email_status === 'sent' ? 'email_sent' : 'email_failed', order_id: p.id, created_at: p.paid_at, source: 'mail', note: p.email_last_error }]);
@@ -977,6 +1011,8 @@ const DemoWF = {
         }
         case 'onb_waive': { need(role === 'super'); const o = db.onbs.find(x => x.id === b.onboarding_id); o.payment_status = 'waived'; return { ok: true }; }
         case 'onb_reconcile': return { checked: 0, paid: 0, closed: 0, mails: 0 };
+        case 'onb_manual_list': { need(role === 'super'); return []; }
+        case 'onb_manual_approve': case 'onb_manual_reject': { need(role === 'super'); return { ok: true }; }
         case 'onb_verify': return { status: (db.pays.find(p => p.id === b.order_id) || {}).status || 'pending' };
         case 'onb_email_retry': { const p = db.pays.find(x => x.id === b.order_id); p.email_status = 'sent'; p.email_last_error = null; return { sent: true }; }
         case 'inq_list': { need(role === 'super'); let rows = db.leads.slice().sort((a, c) => String(c.created_at).localeCompare(a.created_at)); if (b.status === 'due') rows = rows.filter(l => l.next_follow_up && l.next_follow_up <= today() && !['converted', 'lost'].includes(l.status)); else if (b.status) rows = rows.filter(l => l.status === b.status); if (b.hostel_id) rows = rows.filter(l => l.hostel_id === b.hostel_id); if (b.q) { const q = b.q.toLowerCase(); rows = rows.filter(l => [l.name, l.phone, l.email].join(' ').toLowerCase().includes(q)); } return rows.map(l => ({ ...l, hostel_name: hn(l.hostel_id) })); }

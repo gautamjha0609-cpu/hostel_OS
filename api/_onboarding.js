@@ -155,8 +155,51 @@ const payLink = (base, onbId, token) => `${String(base || '').replace(/\/$/, '')
 
 /* ------------------------------------------------------------------ orders */
 // Opens (or re-uses) the gateway order for this onboarding. The amount is the database's.
+/* ------------------------------------------------------------------ manual UPI (temporary)
+ * While the gateway cannot be used the platform admin switches the fee to "Manual UPI": the resident pays the
+ * platform's UPI ID, enters the UTR, and the Super Admin approves it. The gateway code is untouched; switching back
+ * to "Gateway" uses it again. One platform-wide setting (the "All PGs" row). */
+async function payMode() {
+  const [g] = await rest('onboarding_payment_settings', '?hostel_id=is.null&select=pay_mode,upi_id,upi_name').catch(() => []);
+  return g && g.pay_mode === 'manual_upi' && g.upi_id ? { manual: true, upi: { id: g.upi_id, name: g.upi_name || 'RahoMate' } } : { manual: false };
+}
+async function openManualOrder(o, type, mode) {
+  const [open] = await rest('resident_onboarding_payments', `?onboarding_id=eq.${o.id}&payment_type=eq.${type}&gateway=eq.upi_manual&status=in.(created,pending)&order=created_at.desc&limit=1&select=id,status,amount,bank_reference`);
+  const base = { manual: true, upi: mode.upi, currency: 'INR' };
+  if (open && open.status === 'pending' && open.bank_reference) return { ...base, order_id: open.id, amount: Number(open.amount), utr_pending: true, utr: open.bank_reference };
+  if (open) return { ...base, order_id: open.id, amount: Number(open.amount), reused: true };
+  const orderId = `onb_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
+  const r = await rpc('onboarding_open_order', { p_onb: o.id, p_type: type, p_order_id: orderId, p_gateway: 'upi_manual' });
+  if (r.already_paid) return { already_paid: true };
+  if (r.not_required) return { not_required: true };
+  return { ...base, order_id: r.order_id, amount: Number(r.amount) };
+}
+// the resident's UTR: the order waits for the Super Admin
+async function submitUtr(orderId, utr) {
+  return rpc('onboarding_submit_utr', { p_order: orderId, p_utr: String(utr || '') });
+}
+// Super Admin approves: the same path as a gateway payment (paid, application released, mail + invoice), once
+async function approveManual(orderId, actorId) {
+  const p = await getOrder(orderId);
+  if (!p) throw new HttpError(404, 'Payment not found');
+  if (p.gateway !== 'upi_manual') throw new HttpError(400, 'This is not a manual UPI payment');
+  if (p.status === 'paid') return { status: 'paid', order_id: p.id, already: true };
+  if (p.status !== 'pending' || !p.bank_reference) throw new HttpError(400, 'There is no UTR to approve on this payment');
+  const snap = { ...(p.gateway_snapshot || {}), mode: 'manual_upi', approved_by: actorId || null, approved_at: new Date().toISOString() };
+  return record(p, { paymentId: 'UTR-' + p.bank_reference, amount: Number(p.amount), bankRef: p.bank_reference, snapshot: snap }, 'admin');
+}
+async function rejectManual(orderId, reason) {
+  const p = await getOrder(orderId);
+  if (!p || p.gateway !== 'upi_manual') throw new HttpError(404, 'Payment not found');
+  if (p.status === 'paid') throw new HttpError(400, 'This payment is already approved');
+  await rpc('onboarding_mark_order', { p_order: p.id, p_status: 'failed', p_source: 'admin', p_note: ('UTR rejected: ' + String(reason || 'not found in the bank statement')).slice(0, 300) });
+  return { status: 'failed', order_id: p.id };
+}
+
 async function openOrder({ onboardingId, type = 'onboarding', baseUrl, token }) {
   const o = await getOnboarding(onboardingId);
+  const mode = await payMode();
+  if (mode.manual) return openManualOrder(o, type, mode);
   const s = await settingsFor(o.hostel_id);
   const g = gateway(s && s.gateway);
   const orderId = `onb_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
@@ -201,6 +244,7 @@ async function confirmOrder(orderId, source = 'verify') {
   const job = (async () => {
     const p = await getOrder(orderId);
     if (!p) throw new HttpError(404, 'Payment not found');
+    if (p.gateway === 'upi_manual') return { status: p.status, order_id: p.id, manual: true, utr_pending: p.status === 'pending' && !!p.bank_reference };
     // only a paid (or expired) order is final: a failed / dropped attempt can be followed by a successful one on
     // the same order (the resident retries in the UPI app), so those are asked about again
     if (['paid', 'duplicate', 'expired'].includes(p.status) && source !== 'webhook') return { status: p.status, order_id: p.id, cached: true };
@@ -271,7 +315,7 @@ function invoicePdf(c) {
   row('Name', c.name); row('E-mail', c.email); row('PG / hostel', c.pg_name);
   y += 10; doc.line(L, y, R, y); y += 18;
   doc.text('Payment', L, y, { size: 11, bold: true }); y += 20;
-  row('Invoice date', date); row('Paid on', when.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })); row('Transaction ID', c.gateway_payment_id); row('Order ID', c.order_id); row('Paid through', 'Cashfree (UPI / online)'); row('Status', 'PAID', true);
+  row('Invoice date', date); row('Paid on', when.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })); row('Transaction ID', c.gateway_payment_id); row('Order ID', c.order_id); row('Paid through', /^UTR-/.test(String(c.gateway_payment_id || '')) ? 'UPI transfer (verified by RahoMate)' : 'Cashfree (UPI / online)'); row('Status', 'PAID', true);
   y += 10;
   doc.rect(L, y, R - L, 28, '#eef2ff', 6);
   doc.text('Description', L + 12, y + 9, { size: 10, bold: true }); doc.text('Amount', L, y + 9, { size: 10, bold: true, align: 'right', w: R - L - 12 }); y += 36;
@@ -343,9 +387,9 @@ async function sendConfirmation(orderId) {
 async function reconcile({ limit = 25 } = {}) {
   const out = { checked: 0, paid: 0, closed: 0, mails: 0, errors: 0 };
   const old = new Date(Date.now() - 3 * 60e3).toISOString(), stale = new Date(Date.now() - 3 * 864e5).toISOString();
-  const open = await rest('resident_onboarding_payments', `?status=in.(created,pending)&created_at=lt.${enc(old)}&order=created_at.asc&limit=${limit}&select=id,created_at`);
+  const open = await rest('resident_onboarding_payments', `?status=in.(created,pending)&gateway=neq.upi_manual&created_at=lt.${enc(old)}&order=created_at.asc&limit=${limit}&select=id,created_at`);
   // a failed / dropped attempt from the last day may have been followed by a successful one on the same order
-  const retried = await rest('resident_onboarding_payments', `?status=in.(failed,cancelled)&created_at=gt.${enc(new Date(Date.now() - 864e5).toISOString())}&order=created_at.asc&limit=${limit}&select=id,created_at`).catch(() => []);
+  const retried = await rest('resident_onboarding_payments', `?status=in.(failed,cancelled)&gateway=neq.upi_manual&created_at=gt.${enc(new Date(Date.now() - 864e5).toISOString())}&order=created_at.asc&limit=${limit}&select=id,created_at`).catch(() => []);
   for (const p of retried) { try { const r = await confirmOrder(p.id, 'reconcile'); if (r.status === 'paid') out.paid++; } catch (e) { out.errors++; } }
   for (const p of open) {
     out.checked++;
@@ -367,4 +411,4 @@ async function reconcile({ limit = 25 } = {}) {
   return out;
 }
 
-module.exports = { GATEWAYS, gateway, isOnbOrder, settingsFor, getOnboarding, getOrder, issueToken, checkToken, payLink, openOrder, confirmOrder, onWebhook, confirmationMail, invoicePdf, invoiceNo, sendConfirmation, reconcile, releaseApplication, rejectApplication, SUBJECT, PV_TIME, rpc };
+module.exports = { payMode, submitUtr, approveManual, rejectManual, GATEWAYS, gateway, isOnbOrder, settingsFor, getOnboarding, getOrder, issueToken, checkToken, payLink, openOrder, confirmOrder, onWebhook, confirmationMail, invoicePdf, invoiceNo, sendConfirmation, reconcile, releaseApplication, rejectApplication, SUBJECT, PV_TIME, rpc };

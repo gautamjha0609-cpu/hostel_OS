@@ -725,6 +725,13 @@ function verificationActions({ makeUser }) {
       pv_required: b.pv_required !== false, pv_retention_days: Math.max(30, Math.min(3650, parseInt(b.pv_retention_days, 10) || 180)),
       gateway: Onb.GATEWAYS[b.gateway] ? b.gateway : 'cashfree', updated_by: me.id,
     };
+    // how the fee is collected is one platform-wide choice, kept on the "All PGs" row
+    if (!hostel && b.pay_mode !== undefined) {
+      const mode = b.pay_mode === 'manual_upi' ? 'manual_upi' : 'gateway', upi = str(b.upi_id, 80).replace(/\s/g, '');
+      if (upi && !/^[\w.\-]{2,60}@[A-Za-z][A-Za-z0-9.\-]{1,30}$/.test(upi)) throw new HttpError(400, 'Enter a valid UPI ID, like name@okicici');
+      if (mode === 'manual_upi' && !upi) throw new HttpError(400, 'Enter the UPI ID that receives the fee');
+      Object.assign(row, { pay_mode: mode, upi_id: upi || null, upi_name: str(b.upi_name, 60) || null });
+    }
     const [cur] = await rest('onboarding_payment_settings', hostel ? `?hostel_id=eq.${hostel}&select=id` : '?hostel_id=is.null&select=id');
     if (cur) await rest('onboarding_payment_settings', `?id=eq.${cur.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: row });
     else await rest('onboarding_payment_settings', '', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: [{ ...row, hostel_id: hostel }] });
@@ -735,6 +742,22 @@ function verificationActions({ makeUser }) {
     await rest('onboarding_payment_settings', `?hostel_id=eq.${uuid(b.hostel_id, 'hostel')}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
     return { ok: true };
   };
+  // Manual UPI (temporary): UTRs waiting for the Super Admin, and the decision on each
+  A.onb_manual_list = async (b, me) => {
+    needSuper(me);
+    const rows = await rest('resident_onboarding_payments', '?gateway=eq.upi_manual&status=eq.pending&bank_reference=not.is.null&order=updated_at.asc&limit=200&select=id,onboarding_id,hostel_id,amount,bank_reference,gateway_snapshot,created_at,updated_at,payment_type');
+    if (!rows.length) return [];
+    const onbIds = [...new Set(rows.map(r => r.onboarding_id))], hIds = [...new Set(rows.map(r => r.hostel_id))];
+    const [onbs, hs] = await Promise.all([
+      rest('resident_onboarding', `?id=in.(${onbIds.join(',')})&select=id,resident_name,resident_phone,resident_email`),
+      rest('hostels', `?id=in.(${hIds.join(',')})&select=id,name`),
+    ]);
+    const O = new Map(onbs.map(o => [o.id, o])), H = new Map(hs.map(h => [h.id, h.name]));
+    return rows.map(r => ({ order_id: r.id, amount: Number(r.amount), utr: r.bank_reference, submitted_at: (r.gateway_snapshot && r.gateway_snapshot.submitted_at) || r.updated_at, type: r.payment_type,
+      name: (O.get(r.onboarding_id) || {}).resident_name || '', phone: (O.get(r.onboarding_id) || {}).resident_phone || '', email: (O.get(r.onboarding_id) || {}).resident_email || '', pg: H.get(r.hostel_id) || '' }));
+  };
+  A.onb_manual_approve = async (b, me) => { needSuper(me); return Onb.approveManual(str(b.order_id, 60), me.id); };
+  A.onb_manual_reject = async (b, me) => { needSuper(me); return Onb.rejectManual(str(b.order_id, 60), str(b.reason, 200)); };
   A.onb_payments = async (b, me) => {
     needSuper(me);
     let q = '?select=id,onboarding_id,hostel_id,res_id,payment_type,amount,currency,gateway,gateway_payment_id,bank_reference,status,verified_via,paid_at,valid_until,email_status,email_attempts,email_sent_at,email_last_error,created_at&order=created_at.desc';
