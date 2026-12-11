@@ -277,7 +277,7 @@ function upiQrBox(upi) {
   const p = S().pay || {};
   if (!UPI_RE.test(String(upi || ''))) return `<div class="note warn">${esc(t('Type a valid UPI ID first (like name@okicici).'))}</div>`;
   return `<div style="text-align:center;padding:8px 0">
-    <div style="display:inline-block;width:200px;background:#fff;padding:4px;border-radius:14px">${qrSvg(upiTestUri(upi, p.payee || (Store.hostel() || {}).name || ''), 4)}</div>
+    <div style="display:inline-block;width:min(400px,92%);background:#fff;padding:4px;border-radius:14px">${qrSvg(upiTestUri(upi, p.payee || (Store.hostel() || {}).name || ''), 4)}</div>
     <div class="sm" style="margin-top:6px;word-break:break-all"><b>${esc(upi)}</b></div>
     <div class="muted xs" style="margin-top:2px">${esc(t('Scan to check the account name'))}</div></div>`;
 }

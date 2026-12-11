@@ -2549,21 +2549,20 @@ async function payCardBlob(r, amount, note) {
   if (typeof qrcode !== 'function') await loadScript('/vendor/qrcode.js');
   if (typeof brandQrDraw !== 'function') await loadScript('/js/qr-brand.js');
   const upi = (payBuckets(r)[0] || {}).upi || (S().pay || {}).upiId;
-  const W = 1080, H = 1660, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const W = 1080, H = 1800, c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d'), rr = (X, Y, w, h, R) => { x.beginPath(); x.moveTo(X + R, Y); x.arcTo(X + w, Y, X + w, Y + h, R); x.arcTo(X + w, Y + h, X, Y + h, R); x.arcTo(X, Y + h, X, Y, R); x.arcTo(X, Y, X + w, Y, R); x.closePath(); };
   const F = "'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif", h0 = Store.hostel() || {}, p = S().pay || {};
-  // RahoMate colours: deep green card edge, the QR with the Sarvlekh mark in the middle
+  // RahoMate colours: deep green edge, then the Sarvlekh eagle holding the QR, the amount and the details below
   const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#0f1f17'); g.addColorStop(1, '#2d5a40'); x.fillStyle = g; x.fillRect(0, 0, W, H);
   x.save(); x.shadowColor = 'rgba(5,20,12,.45)'; x.shadowBlur = 60; x.shadowOffsetY = 24; x.fillStyle = '#fff'; rr(60, 60, W - 120, H - 120, 64); x.fill(); x.restore();
-  const qs = 620, qx = (W - qs) / 2, qy = 130; x.fillStyle = '#f0f7f2'; rr(qx - 36, qy - 36, qs + 72, qs + 72, 44); x.fill();
-  await brandQrDraw(x, upiUri(amount, note, upi), qx, qy, qs);
+  const qw = 920, qx = (W - qw) / 2, qy = 90, b0 = qy + Math.round(qw * brandQrDraw.aspect);   // the eagle picture is 920 x ~1075; the QR in it ~490px
+  await brandQrDraw(x, upiUri(amount, note, upi), qx, qy, qw);
   const T = (txt, y, size, w, col) => { x.fillStyle = col; x.font = `${w} ${size}px ${F}`; x.textAlign = 'center'; x.fillText(txt, W / 2, y); };
-  T('Scan with any UPI app', qy + qs + 104, 34, '600', '#6b6f8d');
-  T('₹' + Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }), qy + qs + 262, 150, '800', '#1f5c3d');
-  x.fillStyle = '#e7e8f3'; x.fillRect(150, qy + qs + 326, W - 300, 3);
+  T('Scan with any UPI app', b0 + 40, 34, '600', '#6b6f8d');
+  T('₹' + Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }), b0 + 190, 140, '800', '#1f5c3d');
+  x.fillStyle = '#e7e8f3'; x.fillRect(150, b0 + 245, W - 300, 3);
   const rows = [[t('Pay to'), p.payee || h0.name || ''], ['UPI ID', upi || ''], [t('For'), `${r.name} · ${t('Room')} ${roomName(r.roomId)}`]];
-  rows.forEach((row, i) => { const y = qy + qs + 420 + i * 84; x.textAlign = 'left'; x.fillStyle = '#8a8eab'; x.font = `600 32px ${F}`; x.fillText(row[0], 150, y); x.textAlign = 'right'; x.fillStyle = '#1b1c3a'; x.font = `700 34px ${F}`; let v = String(row[1]); while (x.measureText(v).width > 620 && v.length > 4) v = v.slice(0, -2); x.fillText(v === row[1] ? v : v + '…', W - 150, y); });
-  x.fillStyle = '#e8f7ee'; rr(150, H - 270, W - 300, 96, 48); x.fill(); T(h0.name || 'Sarvlekh', H - 208, 36, '700', '#128a4a');
+  rows.forEach((row, i) => { const y = b0 + 330 + i * 84; x.textAlign = 'left'; x.fillStyle = '#8a8eab'; x.font = `600 32px ${F}`; x.fillText(row[0], 150, y); x.textAlign = 'right'; x.fillStyle = '#1b1c3a'; x.font = `700 34px ${F}`; let v = String(row[1]); while (x.measureText(v).width > 620 && v.length > 4) v = v.slice(0, -2); x.fillText(v === row[1] ? v : v + '…', W - 150, y); });
   return new Promise(res => c.toBlob(res, 'image/png'));
 }
 async function sendBillWithQr(r, m) {

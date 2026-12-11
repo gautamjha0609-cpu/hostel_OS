@@ -78,7 +78,7 @@
       return card(head + '<div class="big" style="margin:14px 0 4px;font-weight:700">' + inr(st.amount || i.amount) + '</div>' +
         '<div class="hint" style="margin-bottom:6px">Pay this amount to the UPI ID below, then enter the UTR.</div>' +
         link('Pay with Google Pay', 'tez://upi/pay?' + q, '#1a73e8') + link('Pay with PhonePe', 'phonepe://pay?' + q, '#5f259f') + link('Pay with Paytm', 'paytmmp://pay?' + q, '#00baf2') + link('Pay with any UPI app', 'upi://pay?' + q, '#0f766e') +
-        '<div style="margin:14px auto;max-width:220px">' + qr('upi://pay?' + q) + '</div><div class="hint">Or scan this QR with any UPI app</div>' +
+        '<div style="margin:14px auto;max-width:400px">' + qr('upi://pay?' + q) + '</div><div class="hint">Or scan this QR with any UPI app</div>' +
         '<p style="margin:10px 0 0">UPI ID: <b>' + esc(u.id) + '</b> <button type="button" class="btn sm" id="onb-upi-copy" style="margin-left:6px">Copy</button></p>' +
         '<div style="text-align:left;margin-top:18px;padding-top:14px;border-top:1px solid rgba(0,0,0,.08)"><label for="onb-utr" style="font-weight:700;display:block;margin-bottom:6px">After paying, enter the UTR / transaction ID</label>' +
         '<input id="onb-utr" inputmode="text" autocomplete="off" maxlength="30" placeholder="e.g. 412345678901" style="width:100%;padding:12px;border-radius:10px;border:1px solid rgba(0,0,0,.18);font-size:16px">' +
@@ -91,7 +91,7 @@
       var app = function (label, uri, bg) { return uri ? '<a class="btn block" style="background:' + bg + ';color:#fff;margin-top:8px" href="' + esc(uri) + '">' + esc(label) + '</a>' : ''; };
       return card(head + '<div class="big" style="margin:14px 0 4px;font-weight:700">' + inr(st.amount) + '</div>' +
         app('Pay with PhonePe', p.phonepe, '#5f259f') + app('Pay with Google Pay', p.gpay, '#1a73e8') + app('Pay with Paytm', p.paytm, '#00baf2') + app('Pay with any UPI app', p.default || p.bhim, '#0f766e') +
-        (any ? '<div style="margin:14px auto;max-width:220px">' + qr(any) + '</div><div class="hint">Or scan this QR with any UPI app</div>' : '<p class="hint">Opening the payment page…</p>') +
+        (any ? '<div style="margin:14px auto;max-width:400px">' + qr(any) + '</div><div class="hint">Or scan this QR with any UPI app</div>' : '<p class="hint">Opening the payment page…</p>') +
         '<p class="hint" id="onb-msg" style="margin-top:12px">Waiting for the bank to confirm… do not close this page.</p>' +
         '<button class="btn block" id="onb-check" style="margin-top:8px">I have paid — check now</button>');
     }
