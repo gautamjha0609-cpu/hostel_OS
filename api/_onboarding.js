@@ -110,13 +110,15 @@ const GATEWAYS = {
         referenceId: orderId, amount, description: note, callbackUrl: returnUrl, notes: tags || {},
         customer: { name: customer && customer.customer_name, phone: customer && customer.customer_phone, email: customer && customer.customer_email },
       });
-      if (!link || !link.id || !link.short_url) throw new Razorpay.RazorpayError(502, 'Razorpay did not return a payment link', 'NO_LINK');
+      if (!link || !link.id || !/^https:\/\/[a-z0-9.-]+\//i.test(String(link.short_url || ''))) throw new Razorpay.RazorpayError(502, 'Razorpay did not return a payment link', 'NO_LINK');
       return { gatewayOrderId: link.id, sessionId: link.short_url, checkoutUrl: link.short_url, environment: Razorpay.getEnvConfig().environment };
     },
     async fetchStatus(orderId, row) {
       const linkId = row && row.gateway_order_id;
       if (!linkId) return { state: 'pending' };            // the link was never created: nothing can have been paid
       const link = await Razorpay.getPaymentLink(linkId);
+      // the stored link must be THIS order's link (never settle one order with another order's payment)
+      if (link.reference_id && link.reference_id !== orderId) throw new Razorpay.RazorpayError(409, 'Payment link does not belong to this order', 'LINK_MISMATCH');
       if (link.status === 'paid') {
         const list = Array.isArray(link.payments) ? link.payments : [];
         const hit = list.find(x => x && x.status === 'captured') || list[0];
@@ -125,6 +127,7 @@ const GATEWAYS = {
         let pay = null;
         try { pay = await Razorpay.getPayment(payId); } catch (e) { /* the link's own figures are used */ }
         if (pay && pay.status && !['captured'].includes(pay.status)) return { state: 'pending' };
+        if (pay && pay.currency && pay.currency !== 'INR') return { state: 'failed' };   // only rupees can pay this fee
         const paise = Number((pay && pay.amount) || (hit && hit.amount) || link.amount_paid || link.amount || 0);
         const ad = (pay && pay.acquirer_data) || {};
         return {
@@ -272,7 +275,7 @@ async function openOrder({ onboardingId, type = 'onboarding', baseUrl, token }) 
   }
   const [h] = await rest('hostels', `?id=eq.${o.hostel_id}&select=name`);
   const phone = String(o.resident_phone || '').replace(/\D/g, '').slice(-10);
-  const back = token ? payLink(baseUrl, o.id, token) + `&order_id=${enc(r.order_id)}` : `${baseUrl}/pay.html?onb=${enc(o.id)}&order_id=${enc(r.order_id)}`;
+  const back = (token ? payLink(baseUrl, o.id, token) + `&order_id=${enc(r.order_id)}` : `${baseUrl}/pay.html?onb=${enc(o.id)}&order_id=${enc(r.order_id)}`) + (g.name === 'razorpay' ? '&gw=razorpay' : '');
   let made;
   try {
     made = await g.createOrder({
@@ -298,7 +301,7 @@ async function openOrder({ onboardingId, type = 'onboarding', baseUrl, token }) 
 
 // Asks the gateway what happened to one order and records it. Safe to call any number of times.
 const inflight = new Map();
-async function confirmOrder(orderId, source = 'verify') {
+async function confirmOrder(orderId, source = 'verify', opts = {}) {
   if (inflight.has(orderId)) return inflight.get(orderId);
   const job = (async () => {
     const p = await getOrder(orderId);
@@ -308,7 +311,7 @@ async function confirmOrder(orderId, source = 'verify') {
     // the same order (the resident retries in the UPI app), so those are asked about again
     if (['paid', 'duplicate', 'expired'].includes(p.status) && source !== 'webhook') return { status: p.status, order_id: p.id, cached: true };
     const st = await gateway(p.gateway).fetchStatus(p.id, p);
-    if (st.state === 'paid') return record(p, st, source);
+    if (st.state === 'paid') return record(p, st, source, opts);
     if (['failed', 'cancelled', 'expired'].includes(st.state)) {
       await rpc('onboarding_mark_order', { p_order: p.id, p_status: st.state, p_source: source, p_note: null });
       return { status: st.state, order_id: p.id };
@@ -318,14 +321,17 @@ async function confirmOrder(orderId, source = 'verify') {
   inflight.set(orderId, job);
   try { return await job; } finally { inflight.delete(orderId); }
 }
-async function record(p, st, source) {
+// opts.deferMail: the resident's own page asks for the e-mail in a second call ("finish") so the thank-you shows at once
+async function record(p, st, source, opts = {}) {
   if (!st.paymentId) throw new HttpError(502, 'The gateway did not return a payment id');
   const r = await rpc('onboarding_confirm_payment', {
     p_order: p.id, p_gateway_payment: st.paymentId, p_amount: st.amount, p_bank_ref: st.bankRef || null, p_source: source, p_snapshot: st.snapshot || null,
   });
   // paid (or the same payment again): the held application now reaches the hostel - once
   if ((r.result === 'paid' || r.result === 'replay') && p.payment_type === 'onboarding') await releaseApplication(p.onboarding_id).catch(e => console.warn('[onboarding] release later:', e.message));
-  if (r.result === 'paid' && r.first_time) await sendConfirmation(p.id).catch(e => console.warn('[onboarding] mail later:', e.message));
+  if (r.result === 'paid' && r.first_time && !opts.deferMail) await sendConfirmation(p.id).catch(e => console.warn('[onboarding] mail later:', e.message));
+  // a webhook arriving after a deferred verify: the mail is claimed once, so this never sends a second one
+  else if (r.result === 'replay' && source === 'webhook') await sendConfirmation(p.id).catch(e => console.warn('[onboarding] mail later:', e.message));
   const status = r.result === 'paid' || r.result === 'replay' ? 'paid' : r.result;
   return { status, order_id: p.id, result: r.result };
 }

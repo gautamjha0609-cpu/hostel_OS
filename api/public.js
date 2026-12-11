@@ -1007,6 +1007,9 @@ async function webhook(req, res) {
     bankRef = rawBody.bank_reference || '';
   }
 
+  // Razorpay events carry the payer's phone / e-mail / UPI id / card: the audit log keeps the event, not those details
+  const PII = new Set(['email', 'contact', 'vpa', 'card', 'card_id', 'customer', 'notify', 'name']);
+  const scrub = v => Array.isArray(v) ? v.map(scrub) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !PII.has(k)).map(([k, x]) => [k, scrub(x)])) : v;
   // Audit log helper: records webhook event with strict processed state
   const logWebhook = async (proc, errMsg = null) => {
     return rest('payment_webhook_logs', '', {
@@ -1020,7 +1023,7 @@ async function webhook(req, res) {
         signature_valid: signatureValid,
         processed: Boolean(proc),
         error_message: errMsg ? String(errMsg).slice(0, 500) : null,
-        payload: rawBody
+        payload: provider === 'razorpay' ? scrub(rawBody) : rawBody
       }]
     }).catch(() => {});
   };
@@ -1290,7 +1293,14 @@ async function onboarding(req, res) {
   if (b.action === 'verify') {
     const p = await Onb.getOrder(b.order_id);
     if (!p || p.onboarding_id !== o.id) throw new HttpError(404, 'Payment not found');
-    return res.status(200).json({ ok: true, ...(await Onb.confirmOrder(p.id, 'verify')) });
+    return res.status(200).json({ ok: true, ...(await Onb.confirmOrder(p.id, 'verify', { deferMail: b.defer === true })) });
+  }
+  // the resident's page, after showing the thank-you: send the confirmation e-mail (claimed once; never a second one)
+  if (b.action === 'finish') {
+    const p = await Onb.getOrder(b.order_id);
+    if (!p || p.onboarding_id !== o.id) throw new HttpError(404, 'Payment not found');
+    if (p.status !== 'paid') return res.status(200).json({ ok: true, sent: false });
+    return res.status(200).json({ ok: true, ...(await Onb.sendConfirmation(p.id)) });
   }
   throw new HttpError(400, 'Unknown action');
 }

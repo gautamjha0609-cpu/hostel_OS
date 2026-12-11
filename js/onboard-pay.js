@@ -13,6 +13,10 @@
   var orderId = q.get('order_id') || '';
   var TYPE = q.get('type') === 'renewal' ? 'renewal' : 'onboarding';
   var GO = q.get('go') === '1';
+  // Razorpay: the resident pays on Razorpay's page and returns here with ?gw=razorpay&razorpay_payment_link_status=... (the page only
+  // uses it to start confirming at once; whether the money arrived is decided by the server, never by these parameters)
+  var GW = q.get('gw') === 'razorpay' ? 'razorpay' : '';
+  var RZ_BACK = GW === 'razorpay' && q.get('razorpay_payment_link_status') === 'paid';
   // the install card waits for the last screen (and holds back the browser's own banner until then)
   (function () { var me = document.currentScript && document.currentScript.src, s = document.createElement('script'); s.src = '/js/install-card.js' + ((/\?v=[^&]+/.exec(me || '') || [''])[0]); document.head.appendChild(s); })();
   function installCard() { var go = function () { if (window.RmInstall) window.RmInstall.mount(box.querySelector('.card')); }; if (window.RmInstall) go(); else setTimeout(go, 1200); }   // came straight from the registration form: open the payment without another click
@@ -56,6 +60,8 @@
     var i = st.info || {};
     if (st.status === 'LOADING') return card('<div class="spin"></div><p class="muted">Loading…</p>');
     if (st.status === 'ERROR') return card('<h2>Payment link</h2><p>' + esc(st.msg) + '</p>');
+    if (st.status === 'REDIRECT') return card('<div class="spin"></div><p class="muted">Opening the secure payment page…</p>');
+    if (st.status === 'CONFIRMING') return card('<div class="spin"></div><h3 style="margin:10px 0 4px">Payment received</h3><p class="muted">Confirming with the bank. Please do not close this page.</p>' + (st.polls > 15 ? '<p class="hint" style="margin-top:10px">This is taking longer than usual. Your payment is safe: you will get a confirmation e-mail as soon as the bank confirms it.</p>' : ''));
     var head = '<h2 style="margin:6px 0 2px">' + esc(i.pg || 'Your PG') + '</h2><div class="muted sm">' + esc(i.name ? 'Hi ' + i.name + ' · ' : '') + 'Police verification fee</div>';
     // police verification already done elsewhere: there is no fee to pay at all (not a payment)
     if (i.payment_status === 'waived_prior_pv' && TYPE === 'onboarding') { card(head + '<h3 style="margin-top:16px">No fee to pay</h3><p>Your application has been sent for approval. The RahoMate verification team will check your police verification reference ID and certificate; after approval the hostel will allocate your room.</p>'); return installCard(); }
@@ -114,9 +120,10 @@
         try { history.replaceState(null, '', location.pathname + '?onb=' + encodeURIComponent(ONB) + '&t=' + encodeURIComponent(TOKEN) + '&order_id=' + encodeURIComponent(orderId) + (TYPE === 'renewal' ? '&type=renewal' : '')); } catch (e) { /* ignore */ }
         st.upi = o.upi; st.utr = o.utr || ''; st.status = o.utr_pending ? 'UTR_SENT' : 'UPI'; return render();
       }
-      try { history.replaceState(null, '', location.pathname + '?onb=' + encodeURIComponent(ONB) + '&t=' + encodeURIComponent(TOKEN) + '&order_id=' + encodeURIComponent(orderId) + (TYPE === 'renewal' ? '&type=renewal' : '')); } catch (e) { /* ignore */ }
+      if (o.gateway === 'razorpay') GW = 'razorpay';
+      try { history.replaceState(null, '', location.pathname + '?onb=' + encodeURIComponent(ONB) + '&t=' + encodeURIComponent(TOKEN) + '&order_id=' + encodeURIComponent(orderId) + (TYPE === 'renewal' ? '&type=renewal' : '') + (GW ? '&gw=razorpay' : '')); } catch (e) { /* ignore */ }
       // Razorpay: the resident pays on Razorpay's own page and comes back here (?order_id=...), where the server checks it
-      if (o.gateway === 'razorpay' && o.checkout_url) { st.status = 'CHECKOUT'; st.upi = null; st.checkout = o.checkout_url; render(); poll(); return location.assign(o.checkout_url); }
+      if (o.gateway === 'razorpay' && /^https:\/\//.test(String(o.checkout_url || ''))) { st.status = 'REDIRECT'; render(); return location.assign(o.checkout_url); }
       return fetch('/api/public?sub=pay_session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payment_session_id: o.payment_session_id, channel: 'intent' }) })
         .then(function (r) { return r.json().catch(function () { return null; }); }).catch(function () { return null; })
         .then(function (s) {
@@ -127,15 +134,18 @@
     }).catch(function (e) { st.status = 'FAILED'; st.msg = e.message; render(); });
   }
   // Ask the server (which asks the gateway). Back-off: 3 s, then slower, stop after ~5 minutes.
-  function poll() { clearTimeout(st.timer); if (st.polls > 40) return; st.timer = setTimeout(function () { check(false); }, Math.min(15000, 3000 + st.polls * 500)); }
+  function poll() { clearTimeout(st.timer); if (st.polls > 40 && st.status !== 'CONFIRMING') return; if (st.polls > 90) return; st.timer = setTimeout(function () { check(false); }, st.status === 'CONFIRMING' ? Math.min(4000, 1000 + st.polls * 200) : Math.min(15000, 3000 + st.polls * 500)); }
   function check(manual) {
     if (!orderId) return;
     st.polls++;
-    api('verify', { order_id: orderId }).then(function (r) {
+    api('verify', { order_id: orderId, defer: GW === 'razorpay' }).then(function (r) {
+      // Razorpay: thank-you at once; the e-mail is asked for right after (it must not hold the page back)
+      if (GW === 'razorpay' && (r.status === 'paid' || r.status === 'duplicate')) { st.status = 'PAID'; clearTimeout(st.timer); render(); api('finish', { order_id: orderId }).catch(function () { /* the server also sends it from the webhook / nightly job */ }); return load(); }
       if (r.status === 'paid') { st.status = 'PAID'; clearTimeout(st.timer); return load(); }
       if (r.manual) { clearTimeout(st.timer); st.polls = 99; return startPay(); }
       if (r.status === 'duplicate') { st.status = 'PAID'; return load(); }
-      if (['failed', 'cancelled', 'expired'].indexOf(r.status) >= 0) { st.status = 'FAILED'; st.msg = 'The payment was ' + r.status + '. No money was taken for this attempt.'; return render(); }
+      if (['failed', 'cancelled', 'expired'].indexOf(r.status) >= 0) { clearTimeout(st.timer); st.status = 'FAILED'; st.msg = 'The payment was ' + r.status + '. No money was taken for this attempt.'; return render(); }
+      if (st.status === 'CONFIRMING') { render(); return poll(); }
       var m = document.getElementById('onb-msg'); if (m && manual) m.textContent = 'Not confirmed by the bank yet. If money was debited it is confirmed automatically, usually within minutes.';
       poll();
     }).catch(function () { poll(); });
@@ -144,13 +154,19 @@
     return api('status').then(function (i) {
       st.info = i; st.amount = st.amount || i.amount;
       if (TYPE === 'onboarding' && (i.payment_status === 'paid' || i.payment_status === 'waived')) st.status = 'PAID';
+      else if (st.status === 'CONFIRMING' || st.status === 'PAID') { /* already confirming / done */ }
       else if (i.utr_pending && st.status !== 'FAILED') st.status = 'UTR_SENT';
+      else if (orderId && GW === 'razorpay' && st.status !== 'FAILED') st.status = 'READY';   // came back without paying: just the pay button
       else if (orderId && st.status !== 'FAILED') { st.status = 'CHECKOUT'; poll(); }
       else if (st.status === 'LOADING') st.status = 'READY';
       if (st.status === 'READY' && GO) { GO = false; return startPay(); }
       render();
     }).catch(function (e) { st.status = 'ERROR'; st.msg = e.message; render(); });
   }
+  // back from the Razorpay page with the browser's Back button: show the pay button again, not the spinner
+  window.addEventListener('pageshow', function (e) { if (e.persisted && st.status === 'REDIRECT') { st.status = 'READY'; render(); } });
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && orderId && st.status === 'CHECKOUT') { st.polls = Math.min(st.polls, 30); check(false); } });
+  // returned from Razorpay after paying: confirm immediately (no 3 second wait, no "I have paid" button)
+  if (RZ_BACK && orderId) { st.status = 'CONFIRMING'; render(); check(false); }
   load();
 })();
