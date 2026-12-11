@@ -18,6 +18,7 @@
 const crypto = require('crypto');
 const { HttpError, rest, sb, isValidEmail, sendViaSmtp } = require('./_lib.js');
 const Cashfree = require('./_cashfree.js');
+const Razorpay = require('./_razorpay.js');
 const Mail = require('./_email.js');
 const Pdf = require('./_pdf.js');
 
@@ -100,6 +101,55 @@ const GATEWAYS = {
       };
     },
   },
+  // Razorpay: a hosted Payment Link per order. The link id is kept as gateway_order_id, its short URL as the "session"
+  // (so a re-opened order sends the resident to the same page). reference_id = our order id.
+  razorpay: {
+    name: 'razorpay',
+    async createOrder({ orderId, amount, customer, returnUrl, note, tags }) {
+      const link = await Razorpay.createPaymentLink({
+        referenceId: orderId, amount, description: note, callbackUrl: returnUrl, notes: tags || {},
+        customer: { name: customer && customer.customer_name, phone: customer && customer.customer_phone, email: customer && customer.customer_email },
+      });
+      if (!link || !link.id || !link.short_url) throw new Razorpay.RazorpayError(502, 'Razorpay did not return a payment link', 'NO_LINK');
+      return { gatewayOrderId: link.id, sessionId: link.short_url, checkoutUrl: link.short_url, environment: Razorpay.getEnvConfig().environment };
+    },
+    async fetchStatus(orderId, row) {
+      const linkId = row && row.gateway_order_id;
+      if (!linkId) return { state: 'pending' };            // the link was never created: nothing can have been paid
+      const link = await Razorpay.getPaymentLink(linkId);
+      if (link.status === 'paid') {
+        const list = Array.isArray(link.payments) ? link.payments : [];
+        const hit = list.find(x => x && x.status === 'captured') || list[0];
+        const payId = hit && (hit.payment_id || hit.id);
+        if (!payId) return { state: 'pending' };           // paid, but the payment is not listed yet: ask again shortly
+        let pay = null;
+        try { pay = await Razorpay.getPayment(payId); } catch (e) { /* the link's own figures are used */ }
+        if (pay && pay.status && !['captured'].includes(pay.status)) return { state: 'pending' };
+        const paise = Number((pay && pay.amount) || (hit && hit.amount) || link.amount_paid || link.amount || 0);
+        const ad = (pay && pay.acquirer_data) || {};
+        return {
+          state: 'paid', paymentId: String(payId), amount: Math.round(paise) / 100,
+          bankRef: String(ad.rrn || ad.upi_transaction_id || ad.bank_transaction_id || ''),
+          snapshot: sanitize({ payment_id: payId, order_id: orderId, payment_status: (pay && pay.status) || 'captured', payment_amount: Math.round(paise) / 100, payment_currency: 'INR', payment_group: (pay && pay.method) || (hit && hit.method) || null, bank_reference: ad.rrn || ad.upi_transaction_id || null, order_status: 'paid' }),
+        };
+      }
+      if (link.status === 'expired') return { state: 'expired' };
+      if (link.status === 'cancelled') return { state: 'cancelled' };
+      return { state: 'pending' };                         // created / partially_paid: the resident can still pay
+    },
+    parseWebhook(body) {
+      const pl = (((body || {}).payload || {}).payment_link || {}).entity || {};
+      const pay = (((body || {}).payload || {}).payment || {}).entity || {};
+      const ev = String((body && body.event) || '');
+      return {
+        orderId: pl.reference_id || (pay.notes && pay.notes.order_id) || '',
+        paymentId: String(pay.id || ''),
+        amount: Math.round(Number(pay.amount || pl.amount_paid || 0)) / 100,
+        bankRef: (pay.acquirer_data && (pay.acquirer_data.rrn || pay.acquirer_data.upi_transaction_id)) || '',
+        state: ev === 'payment_link.paid' || ev === 'payment.captured' || (pl.status === 'paid') ? 'paid' : ev === 'payment_link.cancelled' ? 'cancelled' : 'failed',
+      };
+    },
+  },
 };
 function gateway(name) {
   const g = GATEWAYS[name || 'cashfree'];
@@ -160,8 +210,10 @@ const payLink = (base, onbId, token) => `${String(base || '').replace(/\/$/, '')
  * platform's UPI ID, enters the UTR, and the Super Admin approves it. The gateway code is untouched; switching back
  * to "Gateway" uses it again. One platform-wide setting (the "All PGs" row). */
 async function payMode() {
-  const [g] = await rest('onboarding_payment_settings', '?hostel_id=is.null&select=pay_mode,upi_id,upi_name').catch(() => []);
-  return g && g.pay_mode === 'manual_upi' && g.upi_id ? { manual: true, upi: { id: g.upi_id, name: g.upi_name || 'RahoMate' } } : { manual: false };
+  const [g] = await rest('onboarding_payment_settings', '?hostel_id=is.null&select=pay_mode,upi_id,upi_name,gateway').catch(() => []);
+  if (g && g.pay_mode === 'manual_upi' && g.upi_id) return { manual: true, upi: { id: g.upi_id, name: g.upi_name || 'RahoMate' } };
+  // the gateway the Super Admin picked for the whole platform (Cashfree unless Razorpay is chosen)
+  return { manual: false, gateway: g && GATEWAYS[g.gateway] ? g.gateway : null };
 }
 async function openManualOrder(o, type, mode) {
   const [open] = await rest('resident_onboarding_payments', `?onboarding_id=eq.${o.id}&payment_type=eq.${type}&gateway=eq.upi_manual&status=in.(created,pending)&order=created_at.desc&limit=1&select=id,status,amount,bank_reference`);
@@ -201,15 +253,20 @@ async function openOrder({ onboardingId, type = 'onboarding', baseUrl, token }) 
   const mode = await payMode();
   if (mode.manual) return openManualOrder(o, type, mode);
   const s = await settingsFor(o.hostel_id);
-  const g = gateway(s && s.gateway);
+  const g = gateway(mode.gateway || (s && s.gateway));
   const orderId = `onb_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
   const r = await rpc('onboarding_open_order', { p_onb: o.id, p_type: type, p_order_id: orderId, p_gateway: g.name });
   if (r.already_paid) return { already_paid: true };
   if (r.not_required) return { not_required: true };
   const env = Cashfree.getEnvConfig().environment;
   if (r.reuse) {
+    // an order opened a moment ago keeps its own gateway, even if the Super Admin switched since
+    const live = await getOrder(r.order_id).catch(() => null);
+    if (live && live.gateway === 'razorpay') {
+      return { order_id: r.order_id, payment_session_id: r.payment_session_id, amount: Number(r.amount), currency: 'INR', reused: true, gateway: 'razorpay', environment: Razorpay.getEnvConfig().environment, checkout_url: r.payment_session_id };
+    }
     return {
-      order_id: r.order_id, payment_session_id: r.payment_session_id, amount: Number(r.amount), currency: 'INR', reused: true, environment: env,
+      order_id: r.order_id, payment_session_id: r.payment_session_id, amount: Number(r.amount), currency: 'INR', reused: true, environment: env, gateway: 'cashfree',
       checkout_url: `https://payments${env === 'production' ? '' : '-test'}.cashfree.com/order/#${r.payment_session_id}`,
     };
   }
@@ -221,20 +278,22 @@ async function openOrder({ onboardingId, type = 'onboarding', baseUrl, token }) 
     made = await g.createOrder({
       orderId: r.order_id, amount: Number(r.amount),
       customer: { customer_id: `onb_${o.id.replace(/-/g, '').slice(0, 20)}`, customer_name: o.resident_name || 'Resident', customer_phone: phone.length === 10 ? phone : '9999999999', customer_email: isValidEmail(o.resident_email || '') ? o.resident_email : `${phone || 'resident'}@resident.hostelos.in` },
-      returnUrl: back, notifyUrl: `${baseUrl}/api/public?sub=webhook&provider=cashfree`,
+      returnUrl: back, notifyUrl: `${baseUrl}/api/public?sub=webhook&provider=${g.name}`,
       note: `${type === 'renewal' ? 'Annual renewal' : 'Onboarding fee'} - ${(h && h.name) || 'Hostel'}`.slice(0, 200),
       tags: { kind: 'onboarding', onboarding_id: o.id, hostel_id: o.hostel_id, type },
     });
   } catch (e) {
     let why = String((e && (e.code ? e.code + ': ' : '') + (e.message || '')) || 'unknown').replace(/\s+/g, ' ').slice(0, 240);
     // which kind of key is in use (never the key itself): a TEST app id cannot work in production
-    try { const c = Cashfree.getEnvConfig(); if (/authentication/i.test(why)) why += ` [env=${c.environment}, app id ${/^TEST/i.test(c.clientId) ? 'is a TEST key' : 'is not a TEST key'}, ${c.clientId.length} chars, secret ${/^cfsk_ma_test/i.test(c.clientSecret) ? 'is a TEST secret' : /^cfsk_ma_prod/i.test(c.clientSecret) ? 'is a PROD secret' : 'of unknown kind'}]`; } catch (x) { /* diagnosis only */ }
-    console.error('[onboarding] Cashfree refused order', r.order_id, why);
+    try { const c = Cashfree.getEnvConfig(); if (g.name === 'cashfree' && /authentication/i.test(why)) why += ` [env=${c.environment}, app id ${/^TEST/i.test(c.clientId) ? 'is a TEST key' : 'is not a TEST key'}, ${c.clientId.length} chars, secret ${/^cfsk_ma_test/i.test(c.clientSecret) ? 'is a TEST secret' : /^cfsk_ma_prod/i.test(c.clientSecret) ? 'is a PROD secret' : 'of unknown kind'}]`; } catch (x) { /* diagnosis only */ }
+    // Razorpay: which kind of key is set (never the key itself)
+    if (g.name === 'razorpay') { try { const c = Razorpay.getEnvConfig(); why += ` [razorpay key ${c.isConfigured ? c.environment === 'production' ? 'live' : 'test/other' : 'missing'}]`; } catch (x) { /* diagnosis only */ } }
+    console.error(`[onboarding] ${g.name} refused order`, r.order_id, why);
     await rpc('onboarding_mark_order', { p_order: r.order_id, p_status: 'failed', p_source: 'api', p_note: 'Gateway refused the order: ' + why }).catch(() => {});
     throw new HttpError(502, 'The payment gateway could not start the payment. Please try again.');
   }
   await rpc('onboarding_set_session', { p_order: r.order_id, p_gateway_order: made.gatewayOrderId, p_session: made.sessionId });
-  return { order_id: r.order_id, payment_session_id: made.sessionId, checkout_url: made.checkoutUrl, amount: Number(r.amount), currency: 'INR', environment: made.environment };
+  return { order_id: r.order_id, payment_session_id: made.sessionId, checkout_url: made.checkoutUrl, amount: Number(r.amount), currency: 'INR', environment: made.environment, gateway: g.name };
 }
 
 // Asks the gateway what happened to one order and records it. Safe to call any number of times.
@@ -248,7 +307,7 @@ async function confirmOrder(orderId, source = 'verify') {
     // only a paid (or expired) order is final: a failed / dropped attempt can be followed by a successful one on
     // the same order (the resident retries in the UPI app), so those are asked about again
     if (['paid', 'duplicate', 'expired'].includes(p.status) && source !== 'webhook') return { status: p.status, order_id: p.id, cached: true };
-    const st = await gateway(p.gateway).fetchStatus(p.id);
+    const st = await gateway(p.gateway).fetchStatus(p.id, p);
     if (st.state === 'paid') return record(p, st, source);
     if (['failed', 'cancelled', 'expired'].includes(st.state)) {
       await rpc('onboarding_mark_order', { p_order: p.id, p_status: st.state, p_source: source, p_note: null });
@@ -274,22 +333,24 @@ async function record(p, st, source) {
 /* Webhook for an "onb_" order. The signature was already checked. The webhook's own figures are
  * not trusted on their own: the order is re-read from the gateway API. If that API cannot be
  * reached the signed webhook is used, because a signed webhook IS the gateway speaking. */
-async function onWebhook(body) {
-  const g = gateway('cashfree'), w = g.parseWebhook(body);
+async function onWebhook(body, provider = 'cashfree') {
+  const g = gateway(provider), w = g.parseWebhook(body);
   const p = await getOrder(w.orderId);
   if (!p) return { ok: false, message: 'Unknown onboarding order' };
+  // a Razorpay webhook never settles a Cashfree order, nor the other way round
+  if (p.gateway !== g.name) return { ok: false, message: 'This order belongs to another payment gateway' };
   if (w.state !== 'paid') {
     // one attempt failed or was dropped; the order itself may still be paid (or already was, by another attempt):
     // the gateway decides, the webhook alone does not
     let gs = null;
-    try { gs = await g.fetchStatus(p.id); } catch (e) { /* gateway unreachable: fall back to the signed webhook */ }
+    try { gs = await g.fetchStatus(p.id, p); } catch (e) { /* gateway unreachable: fall back to the signed webhook */ }
     if (gs && gs.state === 'paid') return { ok: true, ...(await record(p, gs, 'webhook')) };
     if (gs && gs.state === 'pending') return { ok: true, status: 'pending', note: 'Attempt failed; the order can still be paid' };
     await rpc('onboarding_mark_order', { p_order: p.id, p_status: (gs && gs.state) || (w.state === 'cancelled' ? 'cancelled' : 'failed'), p_source: 'webhook', p_note: null });
     return { ok: true, status: (gs && gs.state) || w.state };
   }
   let st;
-  try { st = await g.fetchStatus(p.id); } catch (e) { st = { state: 'paid', paymentId: w.paymentId, amount: w.amount, bankRef: w.bankRef, snapshot: { source: 'webhook' } }; }
+  try { st = await g.fetchStatus(p.id, p); } catch (e) { st = { state: 'paid', paymentId: w.paymentId, amount: w.amount, bankRef: w.bankRef, snapshot: { source: 'webhook' } }; }
   if (st.state !== 'paid') return { ok: true, status: 'pending', note: 'Gateway API does not confirm the payment yet' };
   return { ok: true, ...(await record(p, st, 'webhook')) };
 }
@@ -315,7 +376,7 @@ function invoicePdf(c) {
   row('Name', c.name); row('E-mail', c.email); row('PG / hostel', c.pg_name);
   y += 10; doc.line(L, y, R, y); y += 18;
   doc.text('Payment', L, y, { size: 11, bold: true }); y += 20;
-  row('Invoice date', date); row('Paid on', when.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })); row('Transaction ID', c.gateway_payment_id); row('Order ID', c.order_id); row('Paid through', /^UTR-/.test(String(c.gateway_payment_id || '')) ? 'UPI transfer (verified by RahoMate)' : 'Cashfree (UPI / online)'); row('Status', 'PAID', true);
+  row('Invoice date', date); row('Paid on', when.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })); row('Transaction ID', c.gateway_payment_id); row('Order ID', c.order_id); row('Paid through', /^UTR-/.test(String(c.gateway_payment_id || '')) ? 'UPI transfer (verified by RahoMate)' : /^pay_/.test(String(c.gateway_payment_id || '')) ? 'Razorpay (UPI / online)' : 'Cashfree (UPI / online)'); row('Status', 'PAID', true);
   y += 10;
   doc.rect(L, y, R - L, 28, '#eef2ff', 6);
   doc.text('Description', L + 12, y + 9, { size: 10, bold: true }); doc.text('Amount', L, y + 9, { size: 10, bold: true, align: 'right', w: R - L - 12 }); y += 36;

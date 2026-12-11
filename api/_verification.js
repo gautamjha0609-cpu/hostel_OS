@@ -725,8 +725,11 @@ function verificationActions({ makeUser }) {
       pv_required: b.pv_required !== false, pv_retention_days: Math.max(30, Math.min(3650, parseInt(b.pv_retention_days, 10) || 180)),
       gateway: Onb.GATEWAYS[b.gateway] ? b.gateway : 'cashfree', updated_by: me.id,
     };
-    // how the fee is collected is one platform-wide choice, kept on the "All PGs" row
+    // how the fee is collected is one platform-wide choice, kept on the "All PGs" row:
+    // pay_mode is 'cashfree', 'razorpay' (both = the payment gateway) or 'manual_upi' ('gateway' = Cashfree, as before)
     if (!hostel && b.pay_mode !== undefined) {
+      if (Onb.GATEWAYS[b.pay_mode]) row.gateway = b.pay_mode;
+      else if (b.pay_mode === 'manual_upi' && !Onb.GATEWAYS[b.gateway]) delete row.gateway;   // keep the gateway chosen before
       const mode = b.pay_mode === 'manual_upi' ? 'manual_upi' : 'gateway', upi = str(b.upi_id, 80).replace(/\s/g, '');
       if (upi && !/^[\w.\-]{2,60}@[A-Za-z][A-Za-z0-9.\-]{1,30}$/.test(upi)) throw new HttpError(400, 'Enter a valid UPI ID, like name@okicici');
       if (mode === 'manual_upi' && !upi) throw new HttpError(400, 'Enter the UPI ID that receives the fee');

@@ -399,6 +399,7 @@ async function activate(req, res) {
  * Public endpoint for residents/tenants to view invoice and payment details before paying.
  */
 const Cashfree = require('./_cashfree.js');
+const Razorpay = require('./_razorpay.js');
 
 // The UPI ID a payment goes to: the same rule as the app (js/domain.js upiFor) - the room's own, then its floor's,
 // then the defaults; electricity separately. And every UPI ID the hostel has set, so a pay link carrying one of
@@ -946,14 +947,19 @@ async function webhook(req, res) {
   const sig = req.headers['x-webhook-signature'] || req.headers['x-signature'] || req.headers['x-cashfree-signature'] || req.headers['x-razorpay-signature'] || '';
   const timestamp = req.headers['x-webhook-timestamp'] || '';
 
-  const secret = process.env.PAYMENT_WEBHOOK_SECRET || process.env.CASHFREE_WEBHOOK_SECRET || process.env.CASHFREE_CLIENT_SECRET || process.env.CASHFREE_SECRET_KEY;
+  // Razorpay has its own webhook secret and signature header; every other provider keeps the existing shared secret
+  const secret = provider === 'razorpay'
+    ? (Razorpay.getEnvConfig().webhookSecret || process.env.PAYMENT_WEBHOOK_SECRET)   // the shared secret only while no Razorpay secret is set (old behaviour)
+    : (process.env.PAYMENT_WEBHOOK_SECRET || process.env.CASHFREE_WEBHOOK_SECRET || process.env.CASHFREE_CLIENT_SECRET || process.env.CASHFREE_SECRET_KEY);
   if (!secret) {
     throw new HttpError(503, 'Payment webhook is not configured');
   }
   if (!sig) throw new HttpError(401, 'Missing webhook signature');
 
   let signatureValid = false;
-  if (provider === 'cashfree') {
+  if (provider === 'razorpay') {
+    signatureValid = Razorpay.verifyWebhookSignature({ rawBody: rawBodyString, signature: req.headers['x-razorpay-signature'] || '', secret });
+  } else if (provider === 'cashfree') {
     signatureValid = Cashfree.verifyWebhookSignature({
       rawBody: rawBodyString,
       timestamp,
@@ -970,8 +976,10 @@ async function webhook(req, res) {
   let orderId = '', paymentId = '', amount = 0, status = 'failed', resId = null, hostelId = null, bankRef = '';
   if (provider === 'razorpay') {
     const p = rawBody.payload && rawBody.payload.payment && rawBody.payload.payment.entity;
+    const plk = rawBody.payload && rawBody.payload.payment_link && rawBody.payload.payment_link.entity;
+    if (plk && plk.reference_id) orderId = plk.reference_id;          // our own order id (Payment Link reference)
     if (p) {
-      orderId = p.order_id || (p.notes && p.notes.invId) || '';
+      orderId = orderId || p.order_id || (p.notes && (p.notes.order_id || p.notes.invId)) || '';
       paymentId = p.id;
       amount = Math.round((p.amount || 0)) / 100;
       status = (rawBody.event === 'payment.captured' || p.status === 'captured') ? 'success' : p.status;
@@ -1026,6 +1034,20 @@ async function webhook(req, res) {
   if (provider === 'cashfree' && Onb.isOnbOrder(orderId)) {
     try {
       const out = await Onb.onWebhook(rawBody);
+      await logWebhook(true);
+      return res.status(200).json(out);
+    } catch (err) {
+      await logWebhook(false, err.message);
+      throw err;
+    }
+  }
+
+  // Razorpay: only the onboarding fee ("onb_...") is collected through Razorpay. Anything else on the same account
+  // (other products, other events) is acknowledged and ignored so Razorpay does not keep retrying it.
+  if (provider === 'razorpay') {
+    if (!Onb.isOnbOrder(orderId)) { await logWebhook(true, 'Ignored: not an onboarding order'); return res.status(200).json({ ok: true, ignored: true }); }
+    try {
+      const out = await Onb.onWebhook(rawBody, 'razorpay');
       await logWebhook(true);
       return res.status(200).json(out);
     } catch (err) {

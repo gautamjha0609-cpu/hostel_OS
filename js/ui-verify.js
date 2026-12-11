@@ -620,7 +620,7 @@ PAGES['admin-onb'] = {
       return `${head('Police verification fee')}${tabs}
         ${!g.enabled ? `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Police verification by HostelOS is OFF for new residents.'))}</div>` : !g.fee_enabled ? `<div class="note warn">${ico('alert', 'sm')} ${esc(t('Police verification is ON but no fee is charged. Open "All PGs" to set the fee.'))}</div>` : ''}
         ${g.pay_mode === 'manual_upi' ? `<div class="note">${ico('rupee', 'sm')} ${esc(t('Collected by manual UPI to {u} (temporary). Approve the UTRs in the "UPI approvals" tab.', { u: g.upi_id || '' }))}</div>` : ''}
-        ${group('All PGs', li({ icon: 'shield', ic: g.enabled ? 'ok' : 'warn', t: t('Police verification fee'), d: line(g) + ' · ' + t(g.pay_mode === 'manual_upi' ? 'Manual UPI' : 'Payment gateway'), act: 'onbedit', attrs: 'data-h=""' }), t('New residents (QR and owner check-in) pay this fee by QR; residents whose verification is already done upload their certificate instead and pay nothing.'))}
+        ${group('All PGs', li({ icon: 'shield', ic: g.enabled ? 'ok' : 'warn', t: t('Police verification fee'), d: line(g) + ' · ' + t(g.pay_mode === 'manual_upi' ? 'Manual UPI' : g.gateway === 'razorpay' ? 'Razorpay' : 'Cashfree'), act: 'onbedit', attrs: 'data-h=""' }), t('New residents (QR and owner check-in) pay this fee by QR; residents whose verification is already done upload their certificate instead and pay nothing.'))}
         ${group('Different fee for a PG', over.map(r => li({ icon: 'building', ic: 'mute', t: HN.get(r.hostel_id) || r.hostel_id, d: line(r), act: 'onbedit', attrs: `data-h="${r.hostel_id}"` })).join('') || `<div class="li noic"><span class="body muted">${esc(t('None — every PG uses the fee above.'))}</span></div>`)}
         <div style="margin-top:10px">${btn('Set a different fee for one PG', 'onbedit', 'data-h="new"', 'sm', 'plus')}</div>`;
     }
@@ -663,8 +663,8 @@ A.onbedit = el => {
       { name: 'renewal_amount', label: 'Renewal fee (₹, empty = same fee)', type: 'number', min: 1, step: 0.01, value: cur.renewal_amount == null ? '' : cur.renewal_amount },
       { name: 'renewal_grace_days', label: 'Days allowed to renew', type: 'number', min: 0, max: 365, value: cur.renewal_grace_days },
       ...(!isNew && !hid ? [
-        { name: 'pay_mode', label: 'How residents pay the fee', type: 'select', value: cur.pay_mode || 'gateway', options: [{ v: 'gateway', l: 'Payment gateway (Cashfree)' }, { v: 'manual_upi', l: 'Manual UPI + UTR (temporary)' }], full: true,
-          info: t('Manual UPI: residents pay your UPI ID and enter the UTR; you approve it in "UPI approvals". The gateway stays set up - switch back any time.') },
+        { name: 'pay_mode', label: 'How residents pay the fee', type: 'select', value: cur.pay_mode === 'manual_upi' ? 'manual_upi' : cur.gateway === 'razorpay' ? 'razorpay' : 'cashfree', options: [{ v: 'cashfree', l: 'Payment gateway: Cashfree' }, { v: 'razorpay', l: 'Payment gateway: Razorpay' }, { v: 'manual_upi', l: 'Manual UPI + UTR (temporary)' }], full: true,
+          info: t('Pick the gateway residents pay through (Cashfree or Razorpay), or Manual UPI: residents pay your UPI ID and enter the UTR; you approve it in "UPI approvals". Both gateways stay set up - switch any time. Payments already started finish on the gateway they began with.') },
         { name: 'upi_id', label: 'UPI ID that receives the fee', value: cur.upi_id || '', placeholder: 'name@okicici' },
         { name: 'upi_name', label: 'Name shown in the UPI app', value: cur.upi_name || '', placeholder: 'RahoMate' },
       ] : []),

@@ -92,6 +92,7 @@
       return card(head + '<div class="big" style="margin:14px 0 4px;font-weight:700">' + inr(st.amount) + '</div>' +
         app('Pay with PhonePe', p.phonepe, '#5f259f') + app('Pay with Google Pay', p.gpay, '#1a73e8') + app('Pay with Paytm', p.paytm, '#00baf2') + app('Pay with any UPI app', p.default || p.bhim, '#0f766e') +
         (any ? '<div style="margin:14px auto;max-width:400px">' + qr(any) + '</div><div class="hint">Or scan this QR with any UPI app</div>' : '<p class="hint">Opening the payment page…</p>') +
+        (st.checkout ? '<a class="btn primary block" style="margin-top:10px" href="' + esc(st.checkout) + '">Open the payment page</a>' : (!any ? '<button class="btn primary block" id="onb-pay" style="margin-top:10px">Open the payment page</button>' : '')) +
         '<p class="hint" id="onb-msg" style="margin-top:12px">Waiting for the bank to confirm… do not close this page.</p>' +
         '<button class="btn block" id="onb-check" style="margin-top:8px">I have paid — check now</button>');
     }
@@ -99,7 +100,7 @@
       return card(head + '<p style="margin:16px 0;color:#b91c1c">' + esc(st.msg || 'The payment was not completed.') + '</p><button class="btn primary block" id="onb-pay">Try again · ' + inr(i.amount) + '</button>');
     }
     if (TYPE === 'renewal') return card(head + '<p style="margin:16px 0">Annual renewal of your HostelOS registration.</p><button class="btn primary block" id="onb-pay">Pay renewal fee</button>');
-    return card(head + '<div class="big" style="margin:16px 0 4px;font-weight:700">' + inr(i.amount) + '</div><div class="hint" style="margin-bottom:14px">Police verification fee, set by HostelOS. Paid securely through Cashfree.</div>' +
+    return card(head + '<div class="big" style="margin:16px 0 4px;font-weight:700">' + inr(i.amount) + '</div><div class="hint" style="margin-bottom:14px">Police verification fee, set by HostelOS. Paid securely through our payment partner.</div>' +
       '<button class="btn primary block" id="onb-pay">Pay ' + inr(i.amount) + '</button>' +
       '<p class="hint" style="margin-top:10px">Your registration is confirmed only after the bank confirms the payment.</p>');
   }
@@ -114,6 +115,8 @@
         st.upi = o.upi; st.utr = o.utr || ''; st.status = o.utr_pending ? 'UTR_SENT' : 'UPI'; return render();
       }
       try { history.replaceState(null, '', location.pathname + '?onb=' + encodeURIComponent(ONB) + '&t=' + encodeURIComponent(TOKEN) + '&order_id=' + encodeURIComponent(orderId) + (TYPE === 'renewal' ? '&type=renewal' : '')); } catch (e) { /* ignore */ }
+      // Razorpay: the resident pays on Razorpay's own page and comes back here (?order_id=...), where the server checks it
+      if (o.gateway === 'razorpay' && o.checkout_url) { st.status = 'CHECKOUT'; st.upi = null; st.checkout = o.checkout_url; render(); poll(); return location.assign(o.checkout_url); }
       return fetch('/api/public?sub=pay_session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payment_session_id: o.payment_session_id, channel: 'intent' }) })
         .then(function (r) { return r.json().catch(function () { return null; }); }).catch(function () { return null; })
         .then(function (s) {
