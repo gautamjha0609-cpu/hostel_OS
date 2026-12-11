@@ -4,7 +4,7 @@
  *
  * Built for scanning first (checked with two independent decoders):
  *  - error correction H; the RahoMate name in the middle clears under 10% of the code
- *  - every dark module is a deep green; gold is used only on light modules (pale dots) and as a thin accent
+ *  - every dark module is a deep green; gold is used only on light modules (pale dots) and the card edge
  *  - finder squares keep their dark ring and dark centre; 2.5-module white margin inside the card
  *
  *   brandQr(text, {frame:false})  -> '<svg ...>' (frame:false = just the card)
@@ -26,7 +26,7 @@
     var card = FRAME.card, cx0 = framed ? card.x : 0, cy0 = framed ? card.y : 0, cs = framed ? card.s : 100, ms = 0.95;
     var u = cs / N, X = function (c) { return cx0 + (c + m) * u; }, Y = function (r) { return cy0 + (r + m) * u; };
     if (framed) items.push({ t: 'image', href: FRAME.src, x: 0, y: 0, w: W, h: H });
-    items.push({ t: 'rect', x: cx0, y: cy0, w: cs, h: cs, rx: u * 1.8, fill: C.card, stroke: framed ? '#d9e4dc' : null, sw: u * 0.25 });
+    items.push({ t: 'rect', x: cx0, y: cy0, w: cs, h: cs, rx: u * 1.8, fill: C.card, stroke: C.gold, sw: u * 0.3 });
     var finder = function (r, c) { return (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8); };
     // the clear area for the name: about 36% x 26% of the code, centred
     var lw = Math.round(n * 0.36), lh = Math.round(n * 0.26), lr = Math.floor((n - lh) / 2), lc = Math.floor((n - lw) / 2);
@@ -37,12 +37,12 @@
       if (q.isDark(r, c)) items.push({ t: 'rect', x: X(c) + u * (1 - ms) / 2, y: Y(r) + u * (1 - ms) / 2, w: u * ms, h: u * ms, rx: u * 0.26, fill: k < 0.45 ? C.g1 : (k < 0.85 ? C.g2 : C.g3) });
       else if (c > n * 0.55 - r * 0.25 || r < 6) items.push({ t: 'circle', cx: X(c) + u / 2, cy: Y(r) + u / 2, r: u * 0.3, fill: C.paleGold });
     }
-    // finder squares: dark green ring, white gap, dark green centre with a gold edge
+    // finder squares: dark green ring, white gap, solid dark green centre (a gold edge here hurt scanning in dim light)
     [[0, 0], [n - 7, 0], [0, n - 7]].forEach(function (e) {
       var x = X(e[0]), y = Y(e[1]);
       items.push({ t: 'rect', x: x, y: y, w: 7 * u, h: 7 * u, rx: u * 1.6, fill: C.g1 });
       items.push({ t: 'rect', x: x + u, y: y + u, w: 5 * u, h: 5 * u, rx: u * 1.05, fill: C.card });
-      items.push({ t: 'rect', x: x + 2 * u, y: y + 2 * u, w: 3 * u, h: 3 * u, rx: u * 0.8, fill: C.g2, stroke: C.gold, sw: u * 0.28 });
+      items.push({ t: 'rect', x: x + 2 * u, y: y + 2 * u, w: 3 * u, h: 3 * u, rx: u * 0.8, fill: C.g2 });
     });
     // RahoMate: roof line, "Raho" in gold, "Mate" in green
     var hx = X(lc), hy = Y(lr), hw = lw * u, hh = lh * u, mid = hx + hw / 2;
