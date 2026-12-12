@@ -911,7 +911,7 @@ function pvaDetail(r) {
   setTimeout(async () => {
     for (const img of $$('img[data-pvaimg]')) {
       const d = imgs[+img.dataset.pvaimg]; if (!d) continue;
-      try { img.src = await Files.url(d.path); img.style.cursor = 'zoom-in'; img.onclick = () => window.open(img.src, '_blank', 'noopener'); } catch (e) { img.alt = t('Could not load'); }
+      try { img.src = await Files.url(d.path); img.style.cursor = 'zoom-in'; img.onclick = () => docView(img.src, d.type, 'image/jpeg'); } catch (e) { img.alt = t('Could not load'); }
     }
   }, 50);
 }

@@ -18,6 +18,7 @@
 const crypto = require('crypto');
 const { URL_, HttpError, sb, rest, uuid, optUuid, cleanPhone, isValidEmail } = require('./_lib.js');
 const Onb = require('./_onboarding.js');
+const PvMail = require('./_pvmail.js');
 
 const enc = encodeURIComponent;
 const rpc = (fn, body) => rest('rpc/' + fn, '', { method: 'POST', body });
@@ -261,6 +262,45 @@ async function enrich(rows, role) {
   });
 }
 
+/* ------------------------------------------------------------------ where one resident stands
+ * Nothing new is stored: the category (tab) and the stage are read from the fee and PV statuses.
+ *   tab   : fee (fee not paid) · paid (fee paid / waived / none) · prior (already police-verified)
+ *   stage : fee_due | utr · waiting | apply | police · review · approved | rejected */
+function pvStage(v, o, utrSent) {
+  const tab = v.prior_verified ? 'prior' : o && o.payment_status === 'pending' && v.status !== 'approved' ? 'fee' : 'paid';
+  let stage;
+  if (v.status === 'approved') stage = 'approved';
+  else if (v.status === 'rejected' || v.status === 'resubmission_required') stage = 'rejected';
+  else if (tab === 'fee') stage = utrSent ? 'utr' : 'fee_due';
+  else if (tab === 'prior') stage = 'review';
+  else if (v.status === 'under_verification') stage = 'police';
+  else if (v.status === 'submitted') stage = 'apply';
+  else stage = 'waiting';
+  return { tab, stage };
+}
+const PV_TABS = ['fee', 'paid', 'prior'];
+// one chip can cover two stages ("new" = ready to apply + still waiting for the resident)
+const inChip = (stage, chip) => !chip || chip === 'all' || (chip === 'new' ? stage === 'apply' || stage === 'waiting' : chip === stage);
+const EMAIL_KINDS = ['fee', 'approved', 'rejected'];
+const FEE_MAIL_GAP = 24 * 3600e3;
+// May this mail go now? Returns '' or the reason why not.
+function mailBlock(kind, v, o, utrSent, lastSent, now = Date.now()) {
+  const { stage } = pvStage(v, o, utrSent);
+  if (kind === 'fee' && stage !== 'fee_due') return stage === 'utr' ? 'The resident already sent a UTR — check it instead' : 'No fee is pending';
+  if (kind === 'approved' && stage !== 'approved') return 'This verification is not approved';
+  if (kind === 'rejected' && stage !== 'rejected') return 'This verification is not rejected';
+  if (!o || !isValidEmail(o.resident_email || '')) return 'No valid e-mail address on the registration';
+  if (lastSent) {
+    if (kind === 'fee' && now - Date.parse(lastSent) < FEE_MAIL_GAP) return 'A reminder was already sent in the last 24 hours';
+    if (kind !== 'fee' && Date.parse(lastSent) >= Date.parse(v.status_changed_at || 0)) return 'This e-mail was already sent';
+  }
+  return '';
+}
+const mailInflight = new Set();
+const emailLogs = ids => (ids.length ? rest('police_verification_activity_logs', `?verification_id=in.${inList(ids)}&action=like.email_*&order=created_at.desc&select=verification_id,action,created_at`) : Promise.resolve([]));
+const utrWaiting = () => rest('resident_onboarding_payments', '?status=eq.pending&gateway=eq.upi_manual&bank_reference=not.is.null&select=onboarding_id&limit=2000').then(r => new Set(r.map(x => x.onboarding_id)));
+const lastEmails = logs => { const out = {}; for (const l of logs) { const k = l.action.slice(6); const m = out[l.verification_id] = out[l.verification_id] || {}; if (!m[k] || Date.parse(l.created_at) > Date.parse(m[k])) m[k] = l.created_at; } return out; };
+
 /* ================================================================== actions */
 function verificationActions({ makeUser }) {
   const A = {};
@@ -279,6 +319,129 @@ function verificationActions({ makeUser }) {
     return { role, counts, total: list.length, rows: page, facets };
   };
 
+  /* The platform admin's one screen: three categories with counts, one page of rows. */
+  A.pv_board = async (b, me) => {
+    needSuper(me);
+    const hostel = optUuid(b.hostel_id, 'hostel'), only = hostel ? `&hostel_id=eq.${hostel}` : '';
+    const [vers, onbs, utr] = await Promise.all([
+      rest('resident_police_verifications', '?select=id,request_no,hostel_id,onboarding_id,res_id,resident_name,status,prior_verified,prior_ref_no,prior_ref_dup,police_ref_no,status_changed_at,created_at,updated_at&order=updated_at.desc&limit=5000' + only),
+      rest('resident_onboarding', '?select=id,payment_status,fee_amount,resident_phone,resident_email&limit=5000' + only),
+      utrWaiting(),
+    ]);
+    const O = new Map(onbs.map(o => [o.id, o]));
+    const all = vers.map(v => { const o = O.get(v.onboarding_id) || null; return { v, o, ...pvStage(v, o, utr.has(v.onboarding_id)) }; });
+    const counts = { fee: { total: 0 }, paid: { total: 0 }, prior: { total: 0 } };
+    for (const x of all) { const c = counts[x.tab]; c.total++; c[x.stage] = (c[x.stage] || 0) + 1; }
+    const tab = PV_TABS.includes(b.tab) ? b.tab : 'paid';
+    let list = all.filter(x => x.tab === tab && inChip(x.stage, b.stage));
+    const s = safeQ(b.q).toLowerCase();
+    if (s) {
+      const digits = s.replace(/\D/g, '');
+      list = list.filter(x => String(x.v.resident_name || '').toLowerCase().includes(s) || String(x.v.request_no).toLowerCase().includes(s) || (digits.length >= 4 && String((x.o || {}).resident_phone || '').includes(digits)));
+    }
+    const per = 50, off = Math.max(0, +b.offset || 0), page = list.slice(off, off + per);
+    const hs = [...new Set(page.map(x => x.v.hostel_id))];
+    const [hostels, logs] = await Promise.all([hs.length ? rest('hostels', `?id=in.${inList(hs)}&select=id,name`) : [], emailLogs(page.map(x => x.v.id))]);
+    const H = new Map(hostels.map(h => [h.id, h.name])), E = lastEmails(logs);
+    return {
+      tab, counts, total: list.length,
+      // every id in this view, so "Select all" means all of them and not only the page on screen
+      ids: tab === 'fee' ? list.filter(x => x.stage === 'fee_due').map(x => x.v.id).slice(0, 500) : [],
+      rows: page.map(x => ({
+        id: x.v.id, request_no: x.v.request_no, resident_name: x.v.resident_name, hostel_id: x.v.hostel_id, hostel_name: H.get(x.v.hostel_id) || '',
+        phone: (x.o || {}).resident_phone || '', email: (x.o || {}).resident_email || '', fee_amount: (x.o || {}).fee_amount || 0, stage: x.stage, tab: x.tab,
+        prior_ref_no: x.v.prior_ref_no || null, prior_ref_dup: !!x.v.prior_ref_dup, police_ref_no: x.v.police_ref_no || null, updated_at: x.v.updated_at, emails: E[x.v.id] || {},
+      })),
+    };
+  };
+
+  /* The three decisions of the workflow. "apply" = police application recorded, "approve", "reject".
+   * Agents may apply or send back, never approve. */
+  A.pv_decide = async (b, me) => {
+    const v = await loadVer(b.id);
+    const role = await roleFor(me, v);
+    if (!['super', 'agent'].includes(role)) throw new HttpError(403, 'Only the verification team changes the status');
+    const ref = str(b.ref_no, 60), why = str(b.remarks, 500);
+    if (b.decision === 'apply') {
+      if (ref.length < 3) throw new HttpError(400, 'Enter the police application number');
+      if (v.status === 'approved') throw new HttpError(400, 'This verification is already approved');
+      return A.pv_status({ id: v.id, status: 'under_verification', ref_no: ref }, me);
+    }
+    if (b.decision === 'approve') {
+      if (role !== 'super') throw new HttpError(403, 'Agents cannot approve or reject a verification');
+      if (ref && ref.length < 3) throw new HttpError(400, 'The reference number is too short');
+      // the certificate, the reference number, or both
+      if (!v.prior_verified && !ref) {
+        const cert = await rest('police_verification_documents', `?verification_id=eq.${v.id}&doc_type=eq.police_certificate&deleted_at=is.null&status=neq.replaced&select=id&limit=1`);
+        if (!cert.length) throw new HttpError(400, 'Upload the certificate or enter the reference number');
+      }
+      const out = await A.pv_status({ id: v.id, status: 'approved', ref_no: ref || null }, me);
+      // the reference number takes the application number's place on the record, so keep that in the log
+      if (ref && v.police_ref_no && v.police_ref_no !== ref) await log(v.id, v.hostel_id, 'police_application_no', me, role, null, true, { no: v.police_ref_no });
+      return out;
+    }
+    if (b.decision === 'reject') {
+      if (why.length < 3) throw new HttpError(400, 'Write the reason for the resident');
+      // Only an "already verified" QR applicant who has no bed yet is rejected outright (and can register again).
+      // Everyone else is sent back to correct the papers, so a fee already paid is never asked twice.
+      const status = role === 'super' && v.prior_verified && !v.res_id ? 'rejected' : 'resubmission_required';
+      return A.pv_status({ id: v.id, status, remarks: why }, me);
+    }
+    throw new HttpError(400, 'Unknown decision');
+  };
+
+  /* E-mail the platform admin sends by hand: fee reminder, approval, rejection. At most 5 residents a
+   * call. Every mail sent is one row in the verification log, which is also what stops a second copy. */
+  A.pv_email = async (b, me, req) => {
+    needSuper(me);
+    const kind = b.kind;
+    if (!EMAIL_KINDS.includes(kind)) throw new HttpError(400, 'Unknown e-mail');
+    const ids = [...new Set((Array.isArray(b.ids) ? b.ids : [b.id]).filter(Boolean))].slice(0, 5).map(x => uuid(x, 'verification'));
+    if (!ids.length) throw new HttpError(400, 'Choose at least one resident');
+    const [vers, logs, utr] = await Promise.all([
+      rest('resident_police_verifications', `?id=in.${inList(ids)}&select=id,request_no,hostel_id,onboarding_id,res_id,room_no,resident_name,status,prior_verified,status_changed_at,resident_remarks`),
+      emailLogs(ids), utrWaiting(),
+    ]);
+    const onbIds = vers.map(v => v.onboarding_id).filter(Boolean), hIds = [...new Set(vers.map(v => v.hostel_id))];
+    const [onbs, hostels] = await Promise.all([
+      onbIds.length ? rest('resident_onboarding', `?id=in.${inList(onbIds)}&select=id,payment_status,fee_amount,resident_email,resident_name`) : [],
+      hIds.length ? rest('hostels', `?id=in.${inList(hIds)}&select=id,name,settings`) : [],
+    ]);
+    const O = new Map(onbs.map(o => [o.id, o])), H = new Map(hostels.map(h => [h.id, h])), E = lastEmails(logs);
+    const results = [];
+    for (const v of vers) {
+      const o = O.get(v.onboarding_id) || null, h = H.get(v.hostel_id) || {}, name = v.resident_name || (o || {}).resident_name || '';
+      const out = { id: v.id, name, to: (o || {}).resident_email || '' };
+      const blocked = mailBlock(kind, v, o, utr.has(v.onboarding_id), (E[v.id] || {})[kind]);
+      if (blocked) { results.push({ ...out, ok: false, reason: blocked }); continue; }
+      const st = h.settings || {}, join = st.join || {};
+      const data = { name, pg: h.name, amount: o.fee_amount, reason: v.resident_remarks, admitted: !!v.res_id, requestNo: v.request_no };
+      // a rejected applicant with no bed gets the PG's registration QR to start again
+      if (kind === 'rejected' && v.status === 'rejected' && !v.res_id && join.on !== false && join.key) {
+        const q = new URLSearchParams({ h: h.id, k: join.key, n: h.name || '' });
+        if ((st.police || {}).state) q.set('s', st.police.state);
+        data.link = `${baseUrl(req)}/join.html?${q}`;
+      }
+      if (b.preview) {
+        const w = PvMail.words(kind, { ...data, link: kind === 'fee' ? 'preview' : data.link });
+        results.push({ ...out, ok: true, subject: w.subject, lines: w.lines, qr: kind === 'fee' || !!data.link });
+        continue;
+      }
+      const key = v.id + ':' + kind;
+      if (mailInflight.has(key)) { results.push({ ...out, ok: false, reason: 'Already being sent' }); continue; }
+      mailInflight.add(key);
+      try {
+        if (kind === 'fee') data.link = Onb.payLink(baseUrl(req), o.id, await Onb.issueToken(o.id));
+        const mail = PvMail.build(kind, data, !(process.env.SMTP_USER && process.env.SMTP_PASS));
+        await Onb.sendMail({ to: String(o.resident_email).trim(), ...mail, ...(kind === 'fee' ? {} : { idempotencyKey: `pv-${key}-${Date.parse(v.status_changed_at || 0)}` }) });
+        await log(v.id, v.hostel_id, 'email_' + kind, me, 'super', null, true, { to: o.resident_email });
+        results.push({ ...out, ok: true });
+      } catch (e) { results.push({ ...out, ok: false, reason: e.message }); }
+      finally { mailInflight.delete(key); }
+    }
+    return { results };
+  };
+
   A.pv_get = async (b, me) => {
     const v = await loadVer(b.id);
     const role = await roleFor(me, v);
@@ -286,7 +449,7 @@ function verificationActions({ makeUser }) {
     const [docs, ownerDocs, logs, types, hostel, onb] = await Promise.all([
       rest('police_verification_documents', `?verification_id=eq.${v.id}&deleted_at=is.null&order=created_at.desc&select=id,doc_type,party,mime,size_bytes,status,official,uploaded_role,remarks,reviewed_at,created_at`),
       rest('police_verification_documents', `?hostel_id=eq.${v.hostel_id}&verification_id=is.null&deleted_at=is.null&status=neq.replaced&order=created_at.desc&select=id,doc_type,party,mime,size_bytes,status,remarks,created_at`),
-      rest('police_verification_activity_logs', `?verification_id=eq.${v.id}${team ? '' : '&internal=is.false'}&order=created_at.desc&limit=200&select=id,action,prev_status,new_status,actor_role,actor_name,remarks,internal,meta,created_at`),
+      rest('police_verification_activity_logs', `?verification_id=eq.${v.id}&action=like.email_*&order=created_at.desc&limit=20&select=verification_id,action,created_at`),
       rest('police_verification_document_types', '?active=is.true&order=sort&select=*'),
       rest('hostels', `?id=eq.${v.hostel_id}&select=id,name,address,city,phone,org_id`).then(x => x[0] || {}),
       v.onboarding_id ? rest('resident_onboarding', `?id=eq.${v.onboarding_id}&select=id,source,registration_status,payment_status,pv_form_status,documents_status,admission_status,fee_amount,resident_phone,resident_email,created_at,admitted_at`).then(x => x[0] || null) : null,
@@ -294,7 +457,8 @@ function verificationActions({ makeUser }) {
     const [org] = hostel.org_id ? await rest('orgs', `?id=eq.${hostel.org_id}&select=name,owner_name,phone`) : [];
     if (role === 'agent') await touchAgent(me);
     if (role === 'owner') { delete v.prior_ref_dup; delete v.prior_ref_norm; }
-    const out = { role, verification: v, documents: docs, owner_documents: ownerDocs, logs, types, hostel: { ...hostel, owner_name: (org || {}).owner_name || '', owner_phone: (org || {}).phone || '' }, onboarding: onb };
+    const utr = onb && onb.payment_status === 'pending' ? (await utrWaiting()).has(onb.id) : false;
+    const out = { role, verification: v, documents: docs, owner_documents: ownerDocs, ...pvStage(v, onb, utr), emails: team ? lastEmails(logs)[v.id] || {} : {}, types, hostel: { ...hostel, owner_name: (org || {}).owner_name || '', owner_phone: (org || {}).phone || '' }, onboarding: onb };
     if (onb && role === 'agent') { delete onb.payment_status; delete onb.fee_amount; }
     return out;
   };
@@ -383,6 +547,19 @@ function verificationActions({ makeUser }) {
     return { url: `${URL_ || (process.env.SUPABASE_URL || '').replace(/\/$/, '')}/storage/v1${signed}${download ? `&download=${enc(name)}` : ''}`, mime: d.mime, expires_in: 120 };
   };
 
+  // Take a wrongly uploaded police certificate off the record (kept in storage, hidden everywhere).
+  A.pv_doc_remove = async (b, me) => {
+    const [d] = await rest('police_verification_documents', `?id=eq.${uuid(b.doc_id, 'document')}&deleted_at=is.null&select=id,verification_id,hostel_id,doc_type`);
+    if (!d || !d.verification_id) throw new HttpError(404, 'Document not found');
+    const v = await loadVer(d.verification_id), role = await roleFor(me, v);
+    if (!['super', 'agent'].includes(role)) throw new HttpError(403, 'Only the verification team removes the certificate');
+    if (d.doc_type !== 'police_certificate') throw new HttpError(400, 'Only the police certificate can be removed');
+    if (v.status === 'approved') throw new HttpError(400, 'This verification is already approved');
+    await rest('police_verification_documents', `?id=eq.${d.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { deleted_at: new Date().toISOString() } });
+    await log(v.id, v.hostel_id, 'doc_removed', me, role, null, false, { type: d.doc_type }, d.id);
+    return { ok: true };
+  };
+
   /* The certificate of one resident, for the viewer opened by clicking the name: the newest of the
    * previous-verification certificate and the team's police papers. Same access as the record
    * (owner: own PGs only); the view is written to the PV history. */
@@ -422,13 +599,19 @@ function verificationActions({ makeUser }) {
     if (!PV_STATUSES.includes(b.status)) throw new HttpError(400, 'Unknown status');
     if (role === 'agent' && !AGENT_STATUSES.includes(b.status)) throw new HttpError(403, 'Agents cannot approve or reject a verification');
     const out = await rpc('pv_set_status', { p_ver: v.id, p_status: b.status, p_actor: me.id, p_role: role, p_name: actorName(me), p_remarks: str(b.remarks, 1000) || null, p_internal_note: str(b.internal, 1000) || null, p_ref_no: str(b.ref_no, 60) || null });
-    // an "already verified" QR application reaches the hostel only after the platform admin's decision
-    if (v.onboarding_id && v.prior_verified && !v.res_id) {
-      if (b.status === 'approved') await Onb.releaseApplication(v.onboarding_id, 'awaiting_approval').catch(e => console.warn('[pv] release:', e.message));
-      if (b.status === 'rejected') await Onb.rejectApplication(v.onboarding_id, str(b.remarks, 300)).catch(e => console.warn('[pv] reject:', e.message));
+    // approved: a QR applicant goes to the owner's Approvals. Rejected "already verified": the application is closed.
+    let handed = null, note = '';
+    const refNo = str(b.ref_no, 60) || v.police_ref_no || v.prior_ref_no;
+    if (v.onboarding_id && !v.res_id) {
+      if (b.status === 'approved') handed = await Onb.handOver(v.onboarding_id, v.id, v.request_no, refNo).catch(e => { console.warn('[pv] hand over:', e.message); note = 'Approved, but the application did not reach the owner. Please contact support.'; return null; });
+      if (b.status === 'rejected' && v.prior_verified) await Onb.rejectApplication(v.onboarding_id, str(b.remarks, 300)).catch(e => console.warn('[pv] reject:', e.message));
+    }
+    if (b.status === 'approved') {
+      // a released application rings the owner by itself; everyone else gets a bell here
+      await Onb.pvDoneBell(v.hostel_id, v.id, v.res_id || null, v.resident_name, refNo, !(handed && handed.released)).catch(e => console.warn('[pv] bell:', e.message));
     }
     if (role === 'agent') await touchAgent(me);
-    return out;
+    return handed || note ? { ...out, sent_to_owner: !!(handed && handed.released), note } : out;
   };
   // Bulk status change for the super admin's workspace (never "approved": each approval is checked on its own).
   A.pv_bulk_status = async (b, me) => {
@@ -927,4 +1110,4 @@ function inquiryInsights(leads, fups, admins, today) {
   };
 }
 
-module.exports = { verificationActions, inquiryInsights, cleanForm, pvCounts, covers, signTicket, readTicket, sniffBytes, checkStoredFile, removeObject, normRef, FORM_REQUIRED, PV_STATUSES, RELATIONS };
+module.exports = { pvStage, mailBlock, verificationActions, inquiryInsights, cleanForm, pvCounts, covers, signTicket, readTicket, sniffBytes, checkStoredFile, removeObject, normRef, FORM_REQUIRED, PV_STATUSES, RELATIONS };

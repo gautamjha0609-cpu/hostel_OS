@@ -34,13 +34,13 @@ const istDay = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 
  * A QR application is held ("awaiting_payment" / "awaiting_approval") and only now becomes a normal
  * application the owner sees, with one bell. Safe to call any number of times (webhook, return page,
  * reconciliation): only a held application of exactly that kind is released, and the bell has a fixed id. */
-async function releaseApplication(onbId, from = 'awaiting_payment', note) {
+async function releaseApplication(onbId, from = 'awaiting_payment', note, extra = {}) {
   const [o] = await rest('resident_onboarding', `?id=eq.${enc(onbId)}&select=id,hostel_id,signup_id,res_id,resident_name,resident_phone`);
   if (!o || !o.signup_id || o.res_id) return { released: false };
   const [d] = await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup&select=data`);
   if (!d || !d.data || d.data.status !== from) return { released: false };
   const at = new Date().toISOString(), day = istDay();
-  await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...d.data, status: 'pending', releasedAt: at } } });
+  await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...d.data, ...extra, status: 'pending', releasedAt: at } } });
   await rest('docs?on_conflict=hostel_id,id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: [{
     hostel_id: o.hostel_id, id: 'ntf-' + o.signup_id, kind: 'ntf', res_id: null, room_id: null, day, deleted: false,
     data: { to: 'admin', resId: null, staffId: null, read: false, title: 'New resident application', body: `${o.resident_name || ''} · ${o.resident_phone || ''} · ${note || (from === 'awaiting_payment' ? 'fee paid' : 'police verification approved')}`, link: 'residents', date: day, ts: at },
@@ -55,6 +55,32 @@ async function rejectApplication(onbId, why) {
   if (!d || !d.data || d.data.status !== 'awaiting_approval') return { rejected: false };
   await rest('docs', `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...d.data, status: 'rejected', why: String(why || 'Police verification certificate not accepted').slice(0, 300), rejectedOn: istDay() } } });
   return { rejected: true };
+}
+
+/* Police verification approved for someone who is not a resident yet: the application goes to (or stays in)
+ * the PG owner's Approvals with the result on it. Only the owner admits or rejects. */
+async function handOver(onbId, verificationId, requestNo, ref) {
+  const [o] = await rest('resident_onboarding', `?id=eq.${enc(onbId)}&select=id,hostel_id,signup_id,res_id`);
+  if (!o || !o.signup_id || o.res_id) return { released: false };
+  const where = `?hostel_id=eq.${o.hostel_id}&id=eq.${enc(o.signup_id)}&kind=eq.signup`;
+  const [d] = await rest('docs', `${where}&select=data`);
+  const a = d && d.data;
+  if (!a || !['awaiting_approval', 'pending'].includes(a.status)) return { released: false };
+  const pv = { status: 'verified', central: 'approved', verificationId, requestNo, refNo: ref || undefined, changedOn: istDay() };
+  if (a.status === 'awaiting_approval') return releaseApplication(onbId, 'awaiting_approval', `police verification done${ref ? ' · Reference ' + ref : ''}`, { pv });
+  await rest('docs', where, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...a, pv } } });
+  return { released: false };
+}
+
+// The bell for an approval: the PG owner, and the resident in their own panel.
+async function pvDoneBell(hostelId, verId, resId, name, ref, ownerToo) {
+  const day = istDay(), at = new Date().toISOString(), tail = ref ? ` · Reference ${ref}` : '';
+  const row = (id, to, title, body, link, rid) => ({ hostel_id: hostelId, id, kind: 'ntf', res_id: rid, room_id: null, day, deleted: false,
+    data: { to, resId: rid, staffId: null, read: false, title, body, link, date: day, ts: at } });
+  const rows = [];
+  if (ownerToo) rows.push(row('ntf-pvok-' + verId, 'admin', 'Police verification done', `${name || ''}${tail}`, resId ? 'residents/' + resId : 'residents', null));
+  if (resId) rows.push(row('ntf-pvme-' + verId, 'res', 'Police verification approved', `Your police verification is complete${tail}`, 'r-docs', resId));
+  if (rows.length) await rest('docs?on_conflict=hostel_id,id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: rows });
 }
 
 /* ------------------------------------------------------------------ gateway adapters */
@@ -411,7 +437,7 @@ function confirmationMail(c) {
     'The hostel allots your room and bed shortly. Your police verification will be completed ' + PV_TIME + '.', 'Your invoice is attached.', '', 'Regards,', 'Team RahoMate', 'A unit of Sarvlekh'].join('\n');
   return { subject: SUBJECT, html, text, attachments: [{ filename: `RahoMate-invoice-${invoiceNo(c)}.pdf`, content: invoicePdf(c).toString('base64') }] };
 }
-async function sendMail({ to, subject, html, text, attachments }) {
+async function sendMail({ to, subject, html, text, attachments, idempotencyKey }) {
   if (process.env.SMTP_USER && process.env.SMTP_PASS) {
     // the plain SMTP path sends no attachment; the invoice goes with the mail provider (Resend)
     await sendViaSmtp({ host: process.env.SMTP_HOST || 'smtp.gmail.com', port: +(process.env.SMTP_PORT || 465), user: process.env.SMTP_USER, pass: process.env.SMTP_PASS, from: `"RahoMate" <${process.env.SMTP_USER}>`, to, subject, html, text });
@@ -423,7 +449,7 @@ async function sendMail({ to, subject, html, text, attachments }) {
   // a mail provider that hangs must not hold the payment webhook: give up after 10 s (the nightly job retries)
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 10000);
   const r = await fetch('https://api.resend.com/emails', {
-    method: 'POST', signal: ctl.signal, headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    method: 'POST', signal: ctl.signal, headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json', ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
     body: JSON.stringify({ from: m ? `"RahoMate" <${m[1]}>` : from, to: [to], subject, html, text, ...(attachments && attachments.length ? { attachments } : {}) }),
   });
   clearTimeout(timer);
@@ -478,4 +504,4 @@ async function reconcile({ limit = 25 } = {}) {
   return out;
 }
 
-module.exports = { payMode, submitUtr, approveManual, rejectManual, GATEWAYS, gateway, isOnbOrder, settingsFor, getOnboarding, getOrder, issueToken, checkToken, payLink, openOrder, confirmOrder, onWebhook, confirmationMail, invoicePdf, invoiceNo, sendConfirmation, reconcile, releaseApplication, rejectApplication, SUBJECT, PV_TIME, rpc };
+module.exports = { sendMail, payMode, submitUtr, approveManual, rejectManual, GATEWAYS, gateway, isOnbOrder, settingsFor, getOnboarding, getOrder, issueToken, checkToken, payLink, openOrder, confirmOrder, onWebhook, confirmationMail, invoicePdf, invoiceNo, sendConfirmation, reconcile, releaseApplication, rejectApplication, handOver, pvDoneBell, SUBJECT, PV_TIME, rpc };

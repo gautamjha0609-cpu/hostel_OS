@@ -1189,7 +1189,16 @@ function residentDetail(id) {
         ${group('App login', r.username ? [li({ icon: 'key', ic: 'ok', t: '@' + r.username, d: t('Password: their mobile number unless they changed it') }), li({ icon: 'lock', ic: 'warn', t: t('Reset password to mobile number'), act: 'respw', attrs: `data-id="${id}"` }), li({ icon: 'wa', ic: 'ok', t: t('Send login on WhatsApp'), act: 'reswelcome', attrs: `data-id="${id}"` })].join('') : li({ icon: 'key', ic: 'mute', t: t('No login yet'), act: living ? 'reslogin' : '', attrs: `data-id="${id}"`, end: living ? badge('Create', 'acc') : '' }))}
         ${living && isAdmin() ? group('Actions', [li({ icon: 'edit', t: t('Edit details'), act: 'resedit', attrs: `data-id="${id}"` }), li({ icon: 'repeat', ic: 'info', t: t('Shift / Swap bed'), act: 'resshift', attrs: `data-id="${id}"` }), li({ icon: 'cal', ic: 'teal', t: t('Leave (meals off)'), act: 'resleave', attrs: `data-id="${id}"` }), li({ icon: 'alert', ic: 'bad', t: t('Add penalty / fine'), act: 'penadd', attrs: `data-id="${id}"` }), li({ icon: 'clock', ic: 'warn', t: r.status === 'notice' ? t('Cancel notice') : t('Give notice (plan checkout)'), act: 'resnotice', attrs: `data-id="${id}"` }), li({ icon: 'door', ic: 'bad', t: t('Check out'), act: 'resout', attrs: `data-id="${id}"` })].join('')) : (!living ? (() => { const d = Store.all('dep').find(x => x.resId === id); return d ? group('Actions', li({ icon: 'file', ic: 'ok', t: t('View Settlement Statement'), act: 'depstatement', attrs: `data-id="${d.id}"` })) : ''; })() : '')}
       </div>
-    </div>`;
+    </div>
+    ${pvProfileCard(r)}`;
+}
+// Police verification done by the RahoMate team: status, reference ID and the certificate (read only).
+function pvProfileCard(r) {
+  const pv = r.pv || {};
+  if (!pv.verificationId) return '';
+  const ok = pv.status === 'verified' || pv.central === 'approved', ref = pv.refNo || pv.priorRef || '';
+  return `<div class="group-t">${esc(t('Police verification'))}</div><div class="group">${li({ icon: 'shield', ic: ok ? 'ok' : 'warn', t: t(ok ? 'Police verification done' : 'Police verification in progress'), d: [ref ? `${t('Reference ID')}: ${ref}` : '', pv.changedOn ? fmtDate(pv.changedOn) : ''].filter(Boolean).join(' · '), chev: false, end: badge(ok ? 'Approved' : 'Pending', ok ? 'ok' : 'warn') })}
+    ${li({ icon: 'file', ic: 'info', t: t('Police verification certificate'), d: t('View and download'), act: 'pvcert', attrs: `data-id="${pv.verificationId}"` })}</div>`;
 }
 A.resedit = el => {
   const r = resById(el.dataset.id);
@@ -2002,7 +2011,8 @@ A.signupview = el => {
       ${row('Applied', fmtTs(a.ts))}
     </dl>
     <div class="group-t">${esc(t('Documents'))}</div>${docs}
-    ${pv.self || pv.refNo ? group('Police verification', li({
+    ${pv.central === 'approved' ? group('Police verification', li({ icon: 'shield', ic: 'ok', t: t('Police verification done'), d: pv.refNo ? `${t('Reference ID')}: ${pv.refNo}` : t('View and download'), act: 'pvcert', attrs: `data-id="${esc(pv.verificationId)}"` }))
+      : pv.self || pv.refNo ? group('Police verification', li({
     icon: 'shield', ic: pv.refNo ? 'ok' : 'warn',
     t: t(pv.refNo ? 'Filed by the resident' : 'Resident says they filed it'),
     d: pv.refNo ? t('Reference {n}', { n: pv.refNo }) : t('No reference number given — check before you rely on it'), chev: false
@@ -3997,7 +4007,7 @@ A.emitraverify = el => {
   setTimeout(async () => {
     for (const img of $$('img[data-pvimg]', pvForm)) {
       const d = v.docs[+img.dataset.pvimg]; if (!d || !d.path) continue;
-      try { img.src = await Files.url(d.path); img.style.cursor = 'zoom-in'; img.onclick = () => window.open(img.src, '_blank', 'noopener'); } catch (e) { img.alt = t('Could not load'); }
+      try { img.src = await Files.url(d.path); img.style.cursor = 'zoom-in'; img.onclick = () => docView(img.src, d.type, 'image/jpeg'); } catch (e) { img.alt = t('Could not load'); }
     }
   }, 50);
 };

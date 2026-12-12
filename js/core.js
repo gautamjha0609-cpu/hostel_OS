@@ -745,9 +745,53 @@ async function compressImage(file, max = 1280, q = 0.7) {
     return new File([blob], file.name.replace(/\.\w+$/, '') + (blob.type === 'image/webp' ? '.webp' : '.jpg'), { type: blob.type });
   } catch (e) { return file; }
 }
+/* iPhone / iPad ignore <a download> (and lose it after any wait), so there a file is saved through the share
+ * sheet from a second tap: "Save Image" / "Save to Files". Everywhere else the normal download is used. */
+const isIOS = () => typeof navigator !== 'undefined' && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const fileNameFor = (label, mime) => {
+  const ext = { 'application/pdf': 'pdf', 'image/png': 'png', 'image/webp': 'webp', 'image/jpeg': 'jpg' }[mime];
+  const name = String(label || 'document').replace(/\.(jpe?g|png|webp|pdf|csv|json|xlsx|txt)$/i, m => (ext ? '' : m)).replace(/[^\p{L}\p{N} ._-]+/gu, '').trim().replace(/\s+/g, '-') || 'document';
+  return ext ? `${name}.${ext}` : name;
+};
+function shareSheet(blob, name) {
+  if (typeof File !== 'function' || !navigator.share || !navigator.canShare) return false;
+  const file = new File([blob], name, { type: blob.type });
+  if (!navigator.canShare({ files: [file] })) return false;
+  const root = document.createElement('div'); root.className = 'dv dv-save'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
+  root.innerHTML = '<div class="dv-bg"></div><div class="dv-s"><b></b><p></p><button type="button" class="btn primary block">' + ico('download', 'sm') + ' ' + esc(t('Save')) + '</button><button type="button" class="btn block">' + esc(t('Close')) + '</button></div>';
+  root.querySelector('b').textContent = name;
+  root.querySelector('p').textContent = t('Tap Save, then choose "Save Image" or "Save to Files".');
+  const [save, shut] = root.querySelectorAll('button'), close = () => root.remove();
+  save.onclick = async () => { try { await navigator.share({ files: [file] }); close(); } catch (e) { /* the share sheet was closed */ } };
+  shut.onclick = close; root.querySelector('.dv-bg').onclick = close;
+  document.body.appendChild(root);
+  return true;
+}
+function saveBlob(blob, name) {
+  if (isIOS() && shareSheet(blob, name)) return;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
 function download(name, text, type = 'text/plain') {
+  const blob = new Blob([text], { type });
+  if (isIOS() && shareSheet(blob, name)) return;
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
+// a download link tapped on iPhone / iPad goes through the same Save button
+if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('click', async e => {
+  const a = e.target && e.target.closest && e.target.closest('a[download]');
+  if (!a || !isIOS() || !navigator.share) return;
+  const url = a.href, kept = typeof Files !== 'undefined' && Files.blobs && Files.blobs.get(url);
+  if (/^blob:/.test(url) && !kept) return;
+  e.preventDefault();
+  try {
+    let blob = kept;
+    if (!blob) {
+      if (/^data:/.test(url)) { const bin = atob(url.slice(url.indexOf(',') + 1)); blob = new Blob([Uint8Array.from(bin, c => c.charCodeAt(0))], { type: url.slice(5, url.search(/[;,]/)) }); }
+      else blob = await (await fetch(url)).blob();
+    }
+    if (!shareSheet(blob, fileNameFor(a.getAttribute('download'), blob.type))) window.open(url, '_blank', 'noopener');
+  } catch (err) { toast(t('Could not open the file. Please try again.'), 'bad'); }
+});
 const csv = rows => rows.map(r => r.map(c => { const s = String(c ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n');
 
 /* ================= view builders ================= */
@@ -877,6 +921,8 @@ function docView(url, name, mime) {
   root.innerHTML = '<div class="dv-bg"></div><div class="dv-c"><header><b></b><a class="dv-b" target="_blank" rel="noopener" aria-label="' + esc(t('Open in new tab')) + '">' + ico('link', 'sm') + '</a><button type="button" class="dv-b dv-x" aria-label="' + esc(t('Close')) + '">' + ico('x', 'sm') + '</button></header><div class="dv-v"></div></div>';
   root.querySelector('b').textContent = name || t('Document');
   root.querySelector('a.dv-b').href = url;
+  const dl = document.createElement('a'); dl.className = 'dv-b'; dl.href = url; dl.setAttribute('download', fileNameFor(name || 'document', mime)); dl.setAttribute('aria-label', t('Download')); dl.innerHTML = ico('download', 'sm');
+  root.querySelector('.dv-x').before(dl);
   const v = root.querySelector('.dv-v');
   if (isImg) { const im = document.createElement('img'); im.src = url; im.alt = ''; v.appendChild(im); }
   else { const fr = document.createElement('iframe'); fr.src = url; fr.title = name || ''; v.appendChild(fr); }

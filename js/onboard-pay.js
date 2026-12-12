@@ -80,10 +80,8 @@
     }
     if (st.status === 'UPI') {
       var u = st.upi || {}, q = 'pa=' + encodeURIComponent(u.id || '') + '&pn=' + encodeURIComponent(u.name || 'RahoMate') + '&am=' + Number(st.amount || i.amount || 0).toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('PV fee ' + String(orderId).slice(-6));
-      var link = function (label, uri, bg) { return '<a class="btn block" style="background:' + bg + ';color:#fff;margin-top:8px" href="' + esc(uri) + '">' + esc(label) + '</a>'; };
       return card(head + '<div class="big" style="margin:14px 0 4px;font-weight:700">' + inr(st.amount || i.amount) + '</div>' +
         '<div class="hint" style="margin-bottom:6px">Pay this amount to the UPI ID below, then enter the UTR.</div>' +
-        link('Pay with Google Pay', 'tez://upi/pay?' + q, '#1a73e8') + link('Pay with PhonePe', 'phonepe://pay?' + q, '#5f259f') + link('Pay with Paytm', 'paytmmp://pay?' + q, '#00baf2') + link('Pay with any UPI app', 'upi://pay?' + q, '#0f766e') +
         '<div style="margin:14px auto;max-width:400px">' + qr('upi://pay?' + q) + '</div><div class="hint">Or scan this QR with any UPI app</div>' +
         '<p style="margin:10px 0 0">UPI ID: <b>' + esc(u.id) + '</b> <button type="button" class="btn sm" id="onb-upi-copy" style="margin-left:6px">Copy</button></p>' +
         '<div style="text-align:left;margin-top:18px;padding-top:14px;border-top:1px solid rgba(0,0,0,.08)"><label for="onb-utr" style="font-weight:700;display:block;margin-bottom:6px">After paying, enter the UTR / transaction ID</label>' +

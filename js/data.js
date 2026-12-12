@@ -978,6 +978,7 @@ const Files = {
   },
 
   _urlCache: new Map(),
+  blobs: new Map(),   // blob: address -> file, for saving on iPhone
   async url(path) {
     if (!CLOUD) throw new AppError('Documents need the cloud version.');
     const hit = this._urlCache.get(path);
@@ -991,6 +992,7 @@ const Files = {
         if (match) {
           const blob = await match.blob();
           const localUrl = URL.createObjectURL(blob);
+          this.blobs.set(localUrl, blob);
           this._urlCache.set(path, { url: localUrl, exp: Date.now() + 86400e3 }); // 1 day local cache
           return localUrl;
         }
@@ -1010,6 +1012,7 @@ const Files = {
             const blob = await res.blob();
             caches.open('hostelos-docs-v1').then(c => c.put(path, new Response(blob, { headers: { 'Content-Type': blob.type || 'image/jpeg' } }))).catch(() => {});
             const localUrl = URL.createObjectURL(blob);
+            this.blobs.set(localUrl, blob);
             this._urlCache.set(path, { url: localUrl, exp: Date.now() + 86400e3 });
             return localUrl;
           }

@@ -51,7 +51,7 @@ function homeFor() {
 function navGroups() {
   const c = ctx();
   if (c.role === 'super' && !c.hostelId) return [['', [['admin', 'Clients & hostels', 'building'], ['admin-users', 'All users', 'users'], ['admin-usage', 'Usage & health', 'chart']]],
-    ['Verification', [['admin-pv', 'Verification overview', 'shield'], ['admin-pvw', 'PV workspace', 'file'], ['admin-agents', 'Verification agents', 'badge'], ['admin-onb', 'Police verification fee', 'rupee']]],
+    ['Police verification', [['admin-pvw', 'Residents', 'shield'], ['admin-onb', 'Fees & payments', 'rupee'], ['admin-agents', 'Agents', 'badge']]],
     ['Sales', [['admin-inq', 'Inquiries & leads', 'chat']]]];
   if (c.role === 'agent') return [['', [['agent', 'My verifications', 'shield'], ['me', 'Profile', 'user']]]];
   if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-docs', 'Documents', 'file'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry')).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];
@@ -59,7 +59,7 @@ function navGroups() {
   const dishesOn = () => can('kitchen') && (S().mess || {}).trackStock !== false;
   // the kitchen has four pages of its own, one menu entry each
   const sec = (title, keys) => [title, keys.filter(k => can(k)).flatMap(k => k === 'mess' ? MESS_PAGES.filter(p => p[0] !== 'mess-dishes' || dishesOn()) : [[k, MOD[k] ? MOD[k].l : k, MOD[k] ? MOD[k].icon : 'circle']])];
-  const pvRow = isAdmin() && ctx().role !== 'super' ? [['pv-dash', 'Verification & onboarding', 'shield']] : [];
+  const pvRow = isAdmin() && ctx().role !== 'super' ? [['pv-dash', 'Police verification', 'shield']] : [];
   return [
     sec('', ['home', 'inbox']),
     ...(pvRow.length ? [['Residents', pvRow]] : []),
@@ -75,7 +75,7 @@ function bottomNav() {
   if (c.role === 'resident') return navGroups()[0][1].filter(x => ['r-home', 'r-meals', 'r-clean', 'r-laundry', 'me'].includes(x[0])).slice(0, 5);
   if (c.role === 'emitra') return [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']];
   if (c.role === 'agent') return [['agent', 'Verifications', 'shield'], ['me', 'Profile', 'user']];
-  if (c.role === 'super' && !c.hostelId) return [['admin', 'Clients', 'building'], ['admin-pvw', 'PV', 'shield'], ['admin-inq', 'Leads', 'chat'], ['me', 'Profile', 'user']];
+  if (c.role === 'super' && !c.hostelId) return [['admin', 'Clients', 'building'], ['admin-pvw', 'Verify', 'shield'], ['admin-inq', 'Leads', 'chat'], ['me', 'Profile', 'user']];
   const flat = navGroups().flatMap(g => g[1]);
   const pref = isAdmin() ? ['home', 'residents', 'payments', 'inbox'] : flat.some(x => x[0] === 'mess-skips') ? ['mess', 'mess-menu', 'mess-skips', 'kitchen'] : flat.map(x => x[0]);
   const main = pref.map(k => flat.find(x => x[0] === k)).filter(Boolean).slice(0, 4);

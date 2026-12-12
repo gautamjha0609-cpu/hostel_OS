@@ -645,6 +645,8 @@ function admitSignup(signupId, { roomId, bed, rent, deposit, checkIn: from = tod
   });
   // the papers they uploaded move with them, so nobody re-asks for an Aadhaar already on file
   if ((a.docs || []).length) Store.patch(r.id, { docs: a.docs.map(d => ({ ...d })) });
+  // the verification team already approved it: the result moves with them
+  if (a.pv && a.pv.central === 'approved') Store.patch(r.id, { pv: { ...a.pv } });
   // credit a verification the resident did themselves; the owner can still change it
   // (not when the central verification team handles it: that record is the server's)
   if (a.pv && (a.pv.self || a.pv.refNo) && !(a.pv && a.pv.requestNo)) {
@@ -2208,7 +2210,7 @@ function checkIn(o) {
   if (!phone || phone.length !== 10) throw new Error('Enter a valid 10-digit mobile number');
   // the form checked this, but admitting a QR applicant, importing, or any other caller did not
   if (allResidents().some(x => x.status !== 'left' && x.status !== 'cancelled' && phone10(x.phone) === phone)) throw new Error('A resident with this mobile number already exists');
-  const id = o.id || uid('res-');
+  const id = uid('res-');
   const rent = o.rent === '' || o.rent == null || isNaN(o.rent) ? +room.rent || 0 : Math.max(0, +o.rent || 0);
   const deposit = Math.max(0, +o.deposit || 0);
   const r = Store.put('res', { id, resId: id, name, phone, guardian: o.guardian || '', guardianPhone: phone10(o.guardianPhone), email: o.email || '', idNo: o.idNo || '', address: o.address || '', college: o.college || '', roomId: room.id, bed: bed.id, rent, deposit, depositRefundable: (S().deposit || {}).refundable !== false, depositFee: deposit > 0 ? Math.min(deposit, round2(Math.max(0, +(S().deposit || {}).nonRefundable || 0))) : 0, depositRule: (S().deposit || {}).mode || 'custom', checkIn: o.checkIn || today(), status: 'active', credit: 0, food: o.food !== false, docs: [], lang: o.lang || 'en', notes: o.notes || '', billingPolicy: o.billingPolicy || null, ...(o.signupId ? { signupId: o.signupId } : {}), accessories: Array.isArray(o.accessories) && o.accessories.length ? { given: o.accessories.slice(), at: o.checkIn || today(), returned: null, missing: [] } : null });
@@ -4876,7 +4878,7 @@ function inboxItems() {
   if (can('housekeeping') && isAdmin()) for (const x of hkTasks().filter(x => (x.status === 'missed' || x.status === 'not_cleaned') && !x.ack && roomOccupied(roomById(x.roomId)))) out.push({ k: 'hk', id: x.id, icon: 'broom', ic: 'warn', t: `${t(x.status === 'missed' ? 'Cleaning missed' : 'Room not cleaned')} · ${x.roomNo}`, d: `${fmtShort(x.date)} · ${x.staffName || t('Unassigned')}${x.reason ? ' · ' + x.reason : ''}`, ts: x._u });
   if (can('payments')) { const due = monthlyBillsDue(); if (due.length) out.push({ k: 'mbill', id: 'mbill', icon: 'wa', ic: 'info', t: t('{n} monthly bills ready', { n: due.length }), d: t('Rent + electricity, once a month') + ' · ' + due.slice(0, 2).map(x => x.r.name).join(', ') + (due.length > 2 ? '…' : ''), ts: nowIso() }); }
   if (can('payments')) { const due = remindersDue(); if (due.length) out.push({ k: 'remind', id: 'remind', icon: 'wa', ic: 'ok', t: t('{n} payment reminders ready', { n: due.length }), d: due.slice(0, 3).map(x => x.r.name).join(', ') + (due.length > 3 ? '…' : ''), ts: nowIso() }); }
-  if (can('residents') && isAdmin()) for (const a of pendingSignups()) out.push({ k: 'signup', id: a.id, icon: 'userplus', ic: 'ok', t: `${t('New resident application')} · ${a.name}`, d: [a.phone, a.college, (a.docs || []).length ? t('{n} documents', { n: a.docs.length }) : ''].filter(Boolean).join(' · '), ts: a.ts });
+  if (can('residents') && isAdmin()) for (const a of pendingSignups()) out.push({ k: 'signup', id: a.id, icon: 'userplus', ic: 'ok', t: `${t('New resident application')} · ${a.name}`, d: [a.phone, a.college, (a.docs || []).length ? t('{n} documents', { n: a.docs.length }) : '', a.pv && a.pv.central === 'approved' ? t('Police verification done') : ''].filter(Boolean).join(' · '), ts: a.ts });
   if (can('complaints')) for (const x of rinfoUnread()) { const r = resById(x.resId); out.push({ k: 'rinfo', id: x.id, icon: rinfoIcon(x.type), ic: 'info', t: `${rinfoLabel(x.type)} - ${r ? r.name : ''}`, d: [x.text, x.from ? `${fmtShort(x.from)}${x.to && x.to !== x.from ? ' - ' + fmtShort(x.to) : ''}` : ''].filter(Boolean).join(' - '), ts: x.ts }); }
   // Police verification is the landlord's legal duty, so an overdue one belongs in the same
   // place as everything else waiting on the owner.
