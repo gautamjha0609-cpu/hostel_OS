@@ -1,6 +1,7 @@
 'use strict';
 /* Hindi translations. Key = English text used in the code. Missing keys fall back to English. */
 window.I18N_HI = {
+  'This is already saved. Only the owner can change it.': 'यह पहले से save है। इसे सिर्फ़ owner बदल सकते हैं।',
   'This resident has already sent a UTR': 'इस निवासी ने UTR पहले ही भेज दिया है',
   'If this is the same money, approve it there. Do not add it again.': 'अगर यह वही पैसा है, तो वहीं approve करें। दोबारा न जोड़ें।',
   'Open UPI claims': 'UPI claims खोलें',

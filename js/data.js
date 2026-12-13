@@ -267,6 +267,11 @@ const Cloud = {
     }
     return rows;
   },
+  insert_new(row) {
+    const { _new, ...r } = row;
+    return this.rest('docs', { method: 'POST', body: [r], headers: { Prefer: 'return=minimal' } });
+  },
+
   async push(rows) {
     if (!rows.length) return;
     const standard = [];
@@ -714,6 +719,14 @@ const Store = {
     } finally { this.syncing = false; }
   },
 
+  // Cooks, wardens and laundry staff may CREATE an expense or a bill but not READ the money records, and the
+  // normal save (insert-or-update) needs read access. A brand-new one is therefore sent as a plain insert.
+  async addRefused(row, why) {
+    if (why.status !== 403 || !row._new || !['inv', 'exp'].includes(row.kind)) throw why;
+    try { await Backend.insert_new(row); }
+    catch (e) { if (e.status !== 409) throw e; toast(t('This is already saved. Only the owner can change it.')); }
+  },
+
   async flush() {
     if (!this.outbox.length || this.flushing) return;
     this.flushing = true;
@@ -725,7 +738,7 @@ const Store = {
           if (e.offline || !e.status || e.status >= 500) throw e;
           // A row was refused (permission/validation). Push one by one so good rows still save.
           for (const row of batch) {
-            try { await Backend.push([row]); }
+            try { await Backend.push([row]).catch(why => this.addRefused(row, why)); }
             catch (e2) { if (e2.offline) throw e2; console.warn('Rejected', row.kind, row.id, e2.message); toast(t('Not allowed: {m}', { m: e2.message }), 'bad'); }
           }
         }
