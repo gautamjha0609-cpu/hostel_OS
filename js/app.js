@@ -14,7 +14,7 @@ function contexts() {
   if (Store.agent) list.push({ key: 'agent', role: 'agent', hostelId: null, label: t('Verification agent') });
   for (const m of Store.members) {
     const hs = Store.hostels.filter(h => h.org_id === m.org_id && (!m.hostel_id || m.hostel_id === h.id) && h.status !== 'inactive');
-    for (const h of hs) list.push({ key: `${m.id}:${h.id}`, role: m.role, hostelId: h.id, orgId: m.org_id, perms: m.perms || [], deny: m.deny || [], refId: m.ref_id, block: m.block || '', label: `${h.name} · ${t(ROLES[m.role] ? ROLES[m.role].l : m.role)}` });
+    for (const h of hs) list.push({ key: `${m.id}:${h.id}`, role: m.role, hostelId: h.id, orgId: m.org_id, perms: m.perms || [], deny: m.deny || [], refId: m.ref_id, block: m.block || '', label: `${(m.role !== 'resident' && h.settings && h.settings.panelName) || h.name} · ${t(ROLES[m.role] ? ROLES[m.role].l : m.role)}` });
   }
   return list;
 }
@@ -54,7 +54,7 @@ function navGroups() {
     ['Police verification', [['admin-pvw', 'Residents', 'shield'], ['admin-onb', 'Fees & payments', 'rupee'], ['admin-agents', 'Agents', 'badge']]],
     ['Sales', [['admin-inq', 'Inquiries & leads', 'chat']]]];
   if (c.role === 'agent') return [['', [['agent', 'My verifications', 'shield'], ['me', 'Profile', 'user']]]];
-  if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-docs', 'Documents', 'file'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry')).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];
+  if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-docs', 'Documents', 'file'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry') || (typeof ldOn === 'function' && ldOn())).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];
   if (c.role === 'emitra') return [['', [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']]]];
   const dishesOn = () => can('kitchen') && (S().mess || {}).trackStock !== false;
   // the kitchen has four pages of its own, one menu entry each
@@ -65,7 +65,7 @@ function navGroups() {
     ...(pvRow.length ? [['Residents', pvRow]] : []),
     // inquiries moved to the platform admin (Sales); owners follow onboarding + police verification here
     sec('Stay & money', ['rooms', 'residents', 'payments', 'electricity', 'expenses']),
-    sec('Daily operations', ['mess', 'kitchen', 'housekeeping', 'laundry', 'attendance', 'gate', 'complaints']),
+    sec('Daily operations', ['mess', 'kitchen', 'housekeeping', ...(typeof ldOn === 'function' && ldOn() ? [] : ['laundry']), 'attendance', 'gate', 'complaints']),
     // police verification for owners: 'Verification & onboarding' (preview only); the old e-Mitra queue is not theirs
     sec('Team & admin', ['staff', 'notices', 'reports', 'automation', 'settings']),
   ].filter(g => g[1].length);
@@ -84,9 +84,11 @@ function bottomNav() {
   if (hasManyHostels()) return [...main, ['pgswitch', shortPg(), 'building']];
   return [...main, flat.length > main.length ? ['more', 'More', 'grid'] : ['me', 'Profile', 'user']];
 }
-const hasManyHostels = () => { const c = ctx(); return !!c.hostelId && c.role !== 'resident' && c.role !== 'emitra' && c.role !== 'agent' && (contexts().length > 1 || String(c.key || '').startsWith('super:')); };
+const hasManyHostels = () => { const c = ctx(); return !!c.hostelId && c.role !== 'resident' && c.role !== 'emitra' && c.role !== 'agent' && c.role !== 'lpartner' && (contexts().length > 1 || String(c.key || '').startsWith('super:')); };
+// The name the owner typed for their own panel. Residents, user IDs, bills and the Super Admin keep the registered one.
+const panelName = h => { if (!h) return ''; const c = ctx(); return (c.role !== 'resident' && !String(c.key || '').startsWith('super:') && h.settings && h.settings.panelName) || h.name; };
 // "Sunrise Boys PG" -> "Sunrise": short enough for the bottom bar, enough to know where you are.
-const shortPg = () => { const p = String((Store.hostel() || {}).name || '').trim().split(/\s+/); let w = p[0] || ''; if (w.length < 4 && p[1]) w += ' ' + p[1]; return w.length > 9 ? w.slice(0, 8) + '…' : w; };
+const shortPg = () => { const p = String(panelName(Store.hostel()) || '').trim().split(/\s+/); let w = p[0] || ''; if (w.length < 4 && p[1]) w += ' ' + p[1]; return w.length > 9 ? w.slice(0, 8) + '…' : w; };
 function badgeFor(k) {
   if (k === 'inbox') return inboxItems().length;
   if (k === 'inquiries') return Store.all('inquiry').filter(x => !x.data || (x.data.status || 'new') === 'new').length;
@@ -158,7 +160,7 @@ function buildShell() {
   const superIn = String(c.key || '').startsWith('super:');
   $('#app').innerHTML = `<div class="app ${solo ? 'solo' : ''}">
     <aside class="side" id="side" aria-label="${esc(t('Main menu'))}">
-      <div class="brand"><img src="/icons/icon.svg" alt=""><div style="min-width:0">${esc(CFG.APP_NAME || 'RahoMate')}<small class="unit">A Unit of Sarvlekh</small><small>${esc(h ? h.name : t('Platform'))}${h && h.settings && h.settings.demo ? ' <b style="color:var(--warn)">· DEMO</b>' : ''}</small></div></div>
+      <div class="brand"><img src="/icons/icon.svg" alt=""><div style="min-width:0">${esc(CFG.APP_NAME || 'RahoMate')}<small class="unit">A Unit of Sarvlekh</small><small>${esc(h ? panelName(h) : t('Platform'))}${h && h.settings && h.settings.demo ? ' <b style="color:var(--warn)">· DEMO</b>' : ''}</small></div></div>
       <nav class="nav" id="nav"></nav>
       <div class="side-foot"><div id="installSlot"></div>${li({ icon: 'user', ic: 'mute', t: Store.me.full_name, d: t(ROLES[c.role] ? ROLES[c.role].l : ''), act: 'go', attrs: 'data-to="me"' })}</div>
     </aside>
@@ -168,7 +170,7 @@ function buildShell() {
       <header class="top" id="top">
         <button class="ibtn menu-btn" data-act="drawer" aria-label="${esc(t('Menu'))}">${ico('menu')}</button>
         <h1 id="ptitle"></h1><span class="sp"></span>
-        ${c.hostelId && h ? (superIn ? `<button class="pgname" data-act="pgsheet" aria-label="${esc(t('Switch hostel'))}">${ico('building', 'sm')}<span>${esc(h.name)}</span></button>` : `<span class="pgname" title="${esc(h.name)}">${ico('building', 'sm')}<span>${esc(h.name)}</span></span>`) : ''}
+        ${c.hostelId && h ? (superIn ? `<button class="pgname" data-act="pgsheet" aria-label="${esc(t('Switch hostel'))}">${ico('building', 'sm')}<span>${esc(h.name)}</span></button>` : `<span class="pgname" title="${esc(panelName(h))}">${ico('building', 'sm')}<span>${esc(panelName(h))}</span></span>`) : ''}
         <div class="blkslot" id="blkSlot" hidden></div>
         ${c.hostelId ? `<button class="ibtn hide-s" data-act="palette" aria-label="${esc(t('Search'))}" title="Ctrl+K">${ico('search', 'sm')}</button>` : ''}
         ${c.hostelId ? `<button class="ibtn" data-act="notifs">${ico('bell', 'sm')}<span class="sr">${esc(t('Notifications'))}</span><span class="dot" id="ndot" hidden></span></button>` : ''}
@@ -184,7 +186,7 @@ function buildShell() {
 function updateChrome() {
   const hh = Store.hostel(); if (hh) $$('.pgname span').forEach(x => { if (x.textContent !== hh.name) x.textContent = hh.name; });
   const nav = $('#nav'); if (!nav) return;
-  nav.innerHTML = navGroups().map(([title, list]) => `${title ? `<div class="nav-sec">${esc(t(title))}</div>` : ''}${list.map(([k, l, icn]) => { const n = badgeFor(k); return `<a href="/${k}" class="${ui.page === k ? 'on' : ''}" data-act="nav">${ico(icn, 'sm')}<span>${esc(t(l))}</span>${n ? `<span class="cnt">${n}</span>` : ''}</a>`; }).join('')}`).join('');
+  nav.innerHTML = navGroups().map(([title, list]) => `${title ? `<div class="nav-sec">${esc(t(title))}</div>` : ''}${list.map(([k, l, icn]) => { const n = badgeFor(k); return `<a href="/${k}" class="${ui.page === k || (window.LD_HEAD && LD_HEAD[ui.page] === k) ? 'on' : ''}" data-act="nav">${ico(icn, 'sm')}<span>${esc(t(l))}</span>${n ? `<span class="cnt">${n}</span>` : ''}</a>`; }).join('')}`).join('');
   $('#bnav').innerHTML = bottomNav().map(([k, l, icn]) => {
     if (k === 'pgswitch') return `<button class="pgb" data-act="pgsheet" aria-label="${esc(t('Switch hostel'))}"><i class="pgav">${esc((l || '?').slice(0, 1).toUpperCase())}</i><span>${esc(l)}</span></button>`;
     const n = badgeFor(k); return `<button class="${ui.page === k ? 'on' : ''}" data-act="${k === 'more' ? 'drawer' : 'go'}" data-to="${k}">${ico(icn)}<span>${esc(t(l))}</span>${n ? `<span class="dot">${n}</span>` : ''}</button>`; }).join('');
@@ -214,7 +216,7 @@ function route() {
   const p = PAGES[page];
   const allowed = p && (!p.mod || can(p.mod)) && (!p.when || p.when());
   // a platform admin who has not opened a hostel has no hostel screens (Home, Payments...), only the console and Profile
-  const noHostelPage = ctx().role === 'super' && !ctx().hostelId && !/^(admin|me$)/.test(page);
+  const noHostelPage = ctx().role === 'super' && !ctx().hostelId && !/^(admin|ld-|me$)/.test(page);
   const ok = allowed && !noHostelPage;
   ui.page = ok ? page : homeFor(); ui.arg = ok ? decodeURIComponent(arg) : '';
   if (!ok && page && page !== ui.page) { history.replaceState(null, '', '/' + ui.page); }
@@ -780,7 +782,7 @@ A.sendbulkemailnotice = async () => {
         bodyLines: item.text,
         amountDue: due,
         // rent / electricity to the resident's own UPI IDs (room and floor), as everywhere else
-        payLink: (payLinksFor(r)[0] || {}).url || payLink(due, `${r.name} ${roomName(r.roomId)}`, { resId: r.id }),
+        payLink: (payLinksFor(r)[0] || {}).url || payLink(due, `${r.name} ${roomNo(r.roomId)}`, { resId: r.id }),
         payLinks: payLinksFor(r).length > 1 ? payLinksFor(r) : undefined,
         date: fmtDate(today())
       });
@@ -1142,5 +1144,30 @@ function infoToButton(root) {
     } else { s.card.style.transform = ''; s.card.style.opacity = ''; s.wrap.classList.remove('left', 'right'); }
   };
   document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
+})();
+
+/* A big figure is never cut off and never leaves its card: its type shrinks until it fits. */
+(() => {
+  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined' || !document.body || !document.querySelectorAll) return;
+  const FIGURES = '.kpi .v,.xh-v,.el-t b,.hh-cv,.pp-amt b,.mini-kpis b,.stk-q b,.cook-n b,.inq-stats b,.hkh-n b,.chg-hero b,.xcs-v,.pvh-c b,.bm-amt,.sal-g b,.elsum b,.rcn-tabs b,.fh-v,.pvtab b,.hero .big';
+  let due = 0;
+  const fit = () => {
+    due = 0;
+    for (const e of document.querySelectorAll(FIGURES)) {
+      if (e.style.fontSize) { e.style.fontSize = ''; e.style.whiteSpace = ''; }
+      if (!e.clientWidth || e.scrollWidth <= e.clientWidth + 1) continue;
+      e.style.whiteSpace = 'nowrap';
+      let size = parseFloat(getComputedStyle(e).fontSize);
+      for (let i = 0; i < 4 && e.scrollWidth > e.clientWidth + 1 && size > 11; i++) {
+        size = Math.max(11, Math.floor(size * e.clientWidth / e.scrollWidth * 10) / 10);
+        e.style.fontSize = size + 'px';
+      }
+      if (e.scrollWidth > e.clientWidth + 1) { e.style.whiteSpace = 'normal'; e.style.overflowWrap = 'anywhere'; }
+    }
+  };
+  const later = () => { if (!due) due = requestAnimationFrame(fit); };
+  new MutationObserver(later).observe(document.body, { childList: true, subtree: true, characterData: true });
+  window.addEventListener('resize', later);
+  later();
 })();
 

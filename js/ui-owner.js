@@ -78,7 +78,7 @@ PAGES.home = {
     const qa = [
       ['checkin', 'Check-in', 'userplus', '', 'rooms'], ['pay', 'Record payment', 'rupee', 'ok', 'payments'], ['reading', 'Meter reading', 'bolt', 'warn', 'electricity'], ['remindall', 'Send reminders', 'wa', 'ok', 'payments'],
       ['ldrecv', 'Laundry', 'shirt', 'info', 'laundry'], ['addexp', 'Add expense', 'wallet', 'pink', 'expenses'], ['addnotice', 'Notice', 'megaphone', 'teal', 'notices'], ['go', 'Cleaning', 'broom', 'mute', 'housekeeping'],
-    ].filter(x => can(x[4]));
+    ].filter(x => can(x[4]) && !(x[0] === 'ldrecv' && (typeof ldOn === 'function' && ldOn())));
     const months = [...Array(6)].map((_, i) => addMonths(ym, i - 5));
     const pym = ymOf(addDays(ym + '-01', -1)), prevCol = sum(payments().filter(p => ymOf(p.date) === pym && p.mode !== 'deposit'), p => p.amount);
     const chgPct = prevCol > 0 ? Math.round((collected - prevCol) / prevCol * 100) : null;
@@ -128,7 +128,7 @@ PAGES.inbox = {
     // Every card has the same three slots, always in the same order: quiet (left), reject (middle, red), main (right, blue).
     // A card with one or two actions leaves the other slots empty, so a button never jumps to a different place.
     const ACT = {
-      claim: { sec: ['View', 'claimview'], bad: ['Reject', 'claimno'], pri: ['Approve', 'claimok', 'check'] },
+      claim: { bad: ['Reject', 'claimno'], pri: ['Review', 'claimview'] },
       signup: { bad: ['Reject', 'signupno'], pri: ['Review', 'signupview'] },
       pr: { pri: ['Review', 'prview'] },
       meter: { sec: ['View', 'meterview'], bad: ['Reject', 'meterreject'], pri: ['Bill it', 'meterok', 'check'] },
@@ -168,39 +168,56 @@ PAGES.inbox = {
     return `${head('Approvals', t('Only the things that need a human. Everything else runs automatically.'))}${chipRow}${body}`;
   },
 };
+// the open bills this payment clears, one line each
+function billSplit(c) {
+  const bills = claimBills(c), kind = claimKindLabel(c);
+  const row = i => `<div class="rcn-bill"><span>${ico(i.type === 'electricity' ? 'bolt' : i.type === 'penalty' || i.type === 'late' ? 'alert' : i.type === 'laundry' ? 'shirt' : 'rupee', 'sm')}<span><b>${esc(t(INV_TYPES[i.type] || 'Other'))}</b><small>${esc(i.title)}${(i.paid || 0) > 0 ? ` · ${esc(t('Paid'))} ${inr(i.paid)}` : ''}</small></span></span><em>${inr(invBal(i))}</em></div>`;
+  return `<div class="rcn-split"><p>${esc(t('Bill details'))}${kind ? ` · ${esc(t(kind))}` : ''}</p>${bills.length ? `${bills.map(row).join('')}<div class="rcn-bill total"><span><b>${esc(t('Total due'))}</b></span><em>${inr(sum(bills, invBal))}</em></div>` : `<div class="rcn-bill"><span><small>${esc(t('No open bill. This money stays as advance for the next bill.'))}</small></span></div>`}</div>`;
+}
 A.claimview = el => {
   const c = Store.get(el.dataset.id);
   if (!c) return toast(t('Payment claim not found'), 'bad');
   const r = resById(c.resId);
-  const refInfo = c.utr ? classifyPaymentRef(c.utr) : null;
-  const docs = r && r.docs && r.docs.length
-    ? `<div style="margin-top:12px"><b>${esc(t('Resident ID / KYC:'))}</b><div class="row" style="gap:8px;margin-top:6px">${r.docs.map(d => `<button type="button" class="btn xs ghost" data-act="opendoc" data-path="${esc(d.path || '')}" data-res="${r.id}" data-type="${esc(d.type || 'Document')}">${ico('file', 'sm')} ${esc(t(d.type || 'Document'))}</button>`).join('')}</div></div>`
-    : '';
-  const ssHtml = c.proofUrl
-    ? `<div style="margin-top:12px"><b>${esc(t('Payment Screenshot:'))}</b><br><a href="${c.proofUrl}" data-docview data-name="${esc(t('Payment Screenshot:'))}" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px"><img src="${c.proofUrl}" style="max-width:100%;max-height:280px;border-radius:8px;border:1px solid var(--line);object-fit:contain" alt="Payment proof"><div class="xs muted" style="margin-top:4px">${ico('search', 'sm')} ${esc(t('Tap to open full size'))}</div></a></div>`
-    : `<div class="note warn" style="margin-top:12px">${esc(t('No payment screenshot was uploaded.'))}</div>`;
-
+  const shot = c.proofUrl ? `<p style="margin:12px 0 0"><a href="${c.proofUrl}" data-docview data-name="${esc(t('Payment Screenshot:'))}" target="_blank" rel="noopener">${ico('file', 'sm')} ${esc(t('View screenshot'))}</a></p>` : '';
+  const st = typeof reconState === 'function' ? reconState() : null, line = st && st.lineOf(c);
   sheet(t('Verify UPI payment'), `<dl class="kv">
       <dt>${esc(t('Resident'))}</dt><dd>${esc(resLabel(r))}</dd>
-      <dt>${esc(t('Aadhaar / ID'))}</dt><dd><b>${esc((r && (r.idNo || r.aadhaar)) || '—')}</b></dd>
       <dt>${esc(t('Mobile'))}</dt><dd>${esc((r && r.phone) || '—')}</dd>
-      <dt>${esc(t('Amount'))}</dt><dd><b class="ok-t" style="font-size:16px">${inr(c.amount)}</b></dd>
-      <dt>UTR / RRN</dt><dd><b>${esc(c.utr || '—')}</b>${refInfo ? `<br><small class="muted">${esc(refInfo.label)}</small>` : ''}</dd>
+      <dt>UTR / RRN</dt><dd><b>${esc(c.utr || '—')}</b></dd>
       <dt>${esc(t('Date'))}</dt><dd>${fmtDate(c.date)}</dd>
-      <dt>${esc(t('Current due'))}</dt><dd>${r ? inr(resDue(r.id)) : '—'}</dd>
+      ${line ? `<dt>${esc(t('Statement line'))}</dt><dd>${line.date ? esc(fmtShort(line.date)) + ' · ' : ''}<b>${inr(line.amount)}</b><br><span class="muted xs">${esc(line.narration)}</span></dd>` : ''}
     </dl>
-    ${ssHtml}
-    ${docs}
-    <p class="hint" style="margin-top:12px">${esc(t('Check the UTR in your bank/UPI app before approving.'))}</p>`,
-    { foot: `<button class="btn bad" data-act="claimno" data-id="${c.id}">${esc(t('Reject'))}</button><span class="sp"></span><button class="btn ok" data-act="claimok" data-id="${c.id}">${ico('check', 'sm')} ${esc(t('Approve'))}</button>` });
+    ${billSplit(c)}
+    ${shot}
+    <label class="f" for="claimRecv" style="margin-top:14px">${withTip(esc(t('Actual amount received')) + ' *', tip(esc(t('Enter the amount credited in your bank account for this UTR.'))))}</label>
+    <input id="claimRecv" type="number" inputmode="decimal" min="1" step="0.01" autocomplete="off" data-lpignore="true" data-1p-ignore data-id="${c.id}" ${line && line.direction === 'CR' && line.amount > 0 ? `class="tapfill" data-fill="${line.amount}" placeholder="${line.amount}"` : ''}>
+    ${line && line.direction === 'CR' && line.amount > 0 ? `<p class="hint" id="claimTapHint" style="margin-top:6px">${esc(t('From the statement. Tap the box to fill it.'))}</p>` : ''}
+    <p class="hint" id="claimRecvNote" style="margin-top:6px" aria-live="polite"></p>`,
+    { foot: `<button class="btn bad" data-act="claimno" data-id="${c.id}">${esc(t('Reject'))}</button><span class="sp"></span><button class="btn ok" id="claimOkBtn" data-act="claimok" data-id="${c.id}" disabled>${ico('check', 'sm')} ${esc(t('Approve'))}</button>` });
 };
+// The statement amount is only shown faintly: the owner taps the box to take it, so nothing is approved unread.
+document.addEventListener('click', e => {
+  const i = e.target; if (!i || i.id !== 'claimRecv' || i.value || !i.dataset.fill) return;
+  i.value = i.dataset.fill;
+  i.dispatchEvent(new Event('input', { bubbles: true }));
+});
+// Approve opens only once an amount is typed; the line under it says what that amount will do.
+document.addEventListener('input', e => {
+  const i = e.target; if (!i || i.id !== 'claimRecv') return;
+  const c = Store.get(i.dataset.id), v = round2(+i.value), ok = v > 0 && v <= 10000000;
+  const btnOk = $('#claimOkBtn'), note = $('#claimRecvNote');
+  if (btnOk) btnOk.disabled = !ok;
+  if (!c || !note) return;
+  const plan = claimPlan(c), over = round2(v - plan.due), toOther = Math.min(Math.max(0, over), plan.otherDue), advance = round2(over - toOther);
+  note.textContent = !ok ? '' : over < 0 ? t('{a} stays due', { a: inr(-over) }) : !over ? t('Clears the due')
+    : [toOther ? t('{a} goes to {k}', { a: inr(toOther), k: t(plan.otherKind) }) : '', advance > 0 ? t('{a} kept as advance', { a: inr(advance) }) : ''].filter(Boolean).join(' · ');
+});
 A.claimok = el => {
-  const c = Store.get(el.dataset.id);
+  const c = Store.get(el.dataset.id), input = $('#claimRecv');
   if (!c || c.status !== 'pending') return toast('Claim not found or already processed', 'bad');
-  // A claim for one UPI account (Rent or Electricity) clears only its own bills; anything extra stays as credit.
-  const other = c.payKind === 'elec' || c.payKind === 'rent' ? openInv(c.resId).filter(i => (i.type === 'electricity') !== (c.payKind === 'elec')).map(i => i.id) : null;
-  const pay = recordPayment({ resId: c.resId, amount: c.amount, mode: 'upi', ref: c.utr, date: c.date, claimId: c.id, exclude: other });
-  Store.patch(c.id, { status: 'approved', payId: pay.id, by: (Store.me && Store.me.full_name) || 'Admin' });
+  if (!input || !(+input.value > 0)) return toast(t('Enter the amount received'), 'bad');
+  let pay;
+  try { pay = approveRentClaim(c.id, input.value); } catch (e) { return toast(t(e.message), 'bad'); }
   closeModal(true);
   render();
   toast(t('Payment approved & receipt generated!'));
@@ -209,9 +226,119 @@ A.claimok = el => {
     if (res && res.phone) waOpen(res.phone, receiptMessage(pay), 'Send receipt');
   }
 };
+
+/* ------------------------------------------------------------------ Reconciliation Summary
+ * The bank statement is uploaded and read here; every result is shown on this same page. */
+// Three things the owner does here: approve what matched, look at what did not, and see what is approved.
+const RECON_TABS = [['problem', 'Problems'], ['approved', 'Approved']];
+const RECON_WHY = { extra: ['Extra paid', 'warn'], less: ['Less paid', 'warn'], utr: ['UTR mismatch', 'bad'], missing: ['Not found', 'bad'], other: ['Check needed', 'bad'] };
+const reconFlt = { tab: '' };   // '' = open whichever has something to do
+let bulkLocked = null;   // a password-protected PDF waiting for its password (never stored)
+let bulkBusy = false, bulkError = '';
+// what each list means and what the owner does with it
+const RECON_HELP = { problem: 'Something does not match. Open each one, check your bank, then approve or reject.', approved: 'UTR and amount matched, or you approved it. The bill is settled and the due is already reduced.' };
+const kindTag = c => (claimKindLabel(c) ? badge(claimKindLabel(c), c.payKind === 'elec' ? 'warn' : 'info') : '');
+function reconHtml(st) {
+  const problems = Object.keys(RECON_WHY).reduce((n, k) => n + st[k].length, 0) + st.unmatched.length;
+  const count = { problem: problems + st.matched.length, approved: st.approved.length };   // a match still pending could not be settled
+  const sel = reconFlt.tab || (count.problem ? 'problem' : 'approved');
+  const pendingLine = (x, why) => {
+    const c = x.claim, r = resById(c.resId);
+    return prow({ t: esc(r ? r.name : '—'), s: esc(`UTR ${c.utr || '—'}`), tags: kindTag(c) + (why ? badge(why[0], why[1]) : ''), amt: inr(x.received != null ? x.received : c.amount), acts: btn('Review', 'claimview', `data-id="${c.id}"`, 'sm') });
+  };
+  const approvedLine = x => { const r = resById(x.claim.resId); return prow({ t: esc(r ? r.name : '—'), s: esc(`UTR ${x.claim.utr || '—'}`), tags: kindTag(x.claim), amt: inr(x.received), acts: btn('Review', 'reconview', `data-id="${x.claim.id}"`, 'sm') }); };
+  const creditLine = e => prow({ t: esc(e.narration || t('Unknown sender')), s: esc(e.date ? fmtShort(e.date) : ''), tags: badge('No UTR entered', 'warn'), amt: inr(e.amount), mc: 'ok-t', acts: btn('Review', 'reconcredit', `data-i="${e.i}"`, 'sm') });
+  const rows = sel === 'approved' ? st.approved.map(approvedLine)
+    : [...st.matched.map(x => pendingLine(x, ['Check needed', 'bad'])), ...Object.entries(RECON_WHY).flatMap(([k, why]) => st[k].map(x => pendingLine(x, why))), ...st.unmatched.map(creditLine)];
+  const nothing = { problem: 'No problems', approved: 'Nothing approved yet' }[sel];
+  return `
+    <div class="rcn-tabs">${RECON_TABS.map(([k, l]) => `<button type="button" class="t-${k} ${sel === k ? 'on' : ''}" aria-pressed="${sel === k}" data-act="reconf" data-k="${k}"><b>${count[k]}</b><span>${esc(t(l))}</span></button>`).join('')}</div>
+    <p class="rcn-help">${esc(t(RECON_HELP[sel]))}</p>
+    ${rows.length ? `<div class="group rcn-list t-${sel}">${rows.join('')}</div>` : `<p class="rcn-none">${esc(t(nothing))}</p>`}`;
+}
+A.stmtclear = () => confirmBox(`<b>${esc(t('Remove the uploaded statement?'))}</b><br><span class="muted">${esc(t('Approved payments stay as they are. Only the statement and its matching are removed.'))}</span>`, () => { clearStatement(); reconFlt.tab = ''; render(); }, 'Remove', 'bad');
+A.reconf = el => { reconFlt.tab = el.dataset.k; render(); };
+function reconPage() {
+  if (bulkBusy) return `<div class="card" style="text-align:center;padding:28px"><div class="spin"></div><p class="muted" style="margin-top:12px">${esc(t('Matching…'))}</p></div>`;
+  const st = reconState(), has = !!(st && st.ts);
+  // the uploaded file sits inside the upload box, with a red cross to remove it
+  const drop = `<button type="button" class="rcn-drop" data-act="bulkpick"><span class="rcn-drop-ic">${ico('upload', 'sm')}</span><span><b>${esc(t(has ? 'Upload new bank statement' : 'Upload bank statement'))}</b><small>${esc(t(has ? 'It replaces the one below.' : 'PDF, Excel or CSV from your bank'))}</small></span></button>`;
+  const file = has ? `<div class="rcn-file">${ico('file', 'sm')}<span><b>${esc(st.name || t('Bank statement'))}</b><small>${esc(t('uploaded {d}', { d: fmtDate(st.ts.slice(0, 10)) }))}</small></span><button type="button" class="rcn-del" data-act="stmtclear" aria-label="${esc(t('Remove'))}" title="${esc(t('Remove'))}">${ico('x', 'sm')}</button></div>` : '';
+  return `<div class="rcn-box ${has ? 'has' : ''}">${drop}${file}</div>
+    ${bulkLocked ? `<label class="f" for="bulkPw" style="margin-top:12px">${esc(t('PDF password'))} · ${esc(bulkLocked.name)}</label><div class="row nw" style="gap:8px"><input type="password" id="bulkPw" autocomplete="off" data-lpignore="true" data-1p-ignore style="flex:1;min-width:0"><button type="button" class="btn primary" data-act="bulkpw">${esc(t('Open'))}</button></div>` : ''}
+    ${bulkError ? `<div class="note warn" style="margin-top:12px">${esc(t(bulkError))}</div>` : ''}
+    ${st && st.ts ? '' : `<p class="hint" style="margin-top:12px">${esc(t('With a statement, payments whose UTR and amount match are approved by themselves. Without one, open UPI claims, check your bank app and approve each.'))}</p>`}
+    ${st ? reconHtml(st) : ''}`;
+}
+// the file box is kept outside the page, so a refresh of the page cannot lose the chosen file
+A.bulkpick = () => {
+  let f = $('#bulkFile');
+  if (!f) { f = document.createElement('input'); f.type = 'file'; f.id = 'bulkFile'; f.className = 'rcn-input'; f.accept = '.xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.txt,.tsv,.pdf'; document.body.appendChild(f); }
+  f.value = ''; f.click();
+};
+// UTR and amount both in the bank statement: the payment is approved and the bill settled, no tap needed
+function autoSettle() {
+  const st = can('payments') && typeof reconState === 'function' ? reconState() : null;
+  let done = 0;
+  for (const x of (st && st.matched) || []) { try { approveRentClaim(x.claim.id, x.received, x.row && x.row.date); done++; } catch (e) { /* stays under Problems */ } }
+  if (done) toast(done === 1 ? t('1 payment matched and settled') : t('{n} payments matched and settled', { n: done }), 'ok');
+  return done;
+}
+// details of an approved payment next to its statement line
+A.reconview = el => {
+  const st = reconState(), x = st && st.approved.find(a => a.claim.id === el.dataset.id); if (!x) return;
+  const c = x.claim, r = resById(c.resId);
+  sheet(t('Transaction details'), `<dl class="kv">
+      <dt>${esc(t('Resident'))}</dt><dd>${esc(resLabel(r))}</dd>
+      <dt>UTR / RRN</dt><dd><b>${esc(c.utr || '—')}</b></dd>
+      ${claimKindLabel(c) ? `<dt>${esc(t('For'))}</dt><dd>${esc(t(claimKindLabel(c)))}</dd>` : ''}
+      <dt>${esc(t('Actual amount received'))}</dt><dd><b>${inr(x.received)}</b></dd>
+      <dt>${esc(t('Statement line'))}</dt><dd>${x.row ? `${x.row.date ? esc(fmtShort(x.row.date)) + ' · ' : ''}${inr(x.row.amount)}<br><span class="muted xs">${esc(x.row.narration)}</span>` : st.ts ? esc(t('Not found')) : '—'}</dd>
+    </dl>`);
+};
+// money received that nobody claimed: the owner can enter it against a resident
+A.reconcredit = el => {
+  const st = reconState(), i = +el.dataset.i, e = st && st.unmatched.find(x => x.i === i); if (!e) return;
+  const opts = activeRes().map(r => ({ v: r.id, l: `${r.name} (${roomName(r.roomId)}) · ${t('Due')}: ${inr(resDue(r.id))}` }));
+  const utr = (e.raw.match(/\b\d{12}\b/) || [])[0] || '';
+  formModal({
+    title: `${t('Unmatched credit')} · ${inr(e.amount)}`, submit: 'Record payment',
+    note: esc(`${e.date ? fmtShort(e.date) + ' · ' : ''}${e.narration}`),
+    fields: [
+      { name: 'resId', label: 'Resident', type: 'select', options: opts, placeholder: 'Choose resident…', required: true },
+      { name: 'amount', label: 'Amount (₹)', type: 'number', value: e.amount, min: 1, required: true },
+      { name: 'ref', label: 'UTR / Reference Number', value: utr, plain: true },
+    ],
+    onSubmit: v => {
+      try { recordStatementCredit(i, { resId: v.resId, amount: v.amount, ref: v.ref, date: e.date }); } catch (err) { return err.message; }
+      toast(t('Payment approved & receipt generated!'), 'ok');
+    },
+  });
+};
+async function bulkRead(file, password) {
+  bulkBusy = true; bulkError = ''; render();
+  try {
+    const entries = await readStatementEntries(file, password);
+    saveStatement(entries, file.name);
+    autoSettle();
+    bulkLocked = null; reconFlt.tab = '';
+  } catch (err) { bulkLocked = err.needPassword ? file : null; bulkError = err.message; }
+  bulkBusy = false; render();
+}
+A.bulkpw = () => {
+  const i = $('#bulkPw');
+  if (bulkLocked && i && i.value) bulkRead(bulkLocked, i.value);
+};
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target && e.target.id === 'bulkPw') { e.preventDefault(); A.bulkpw(); } });
+document.addEventListener('change', e => {
+  const f = e.target; if (!f || f.id !== 'bulkFile' || !f.files || !f.files[0]) return;
+  const file = f.files[0];
+  if (file.size > 5 * 1024 * 1024) { f.value = ''; return toast(t('This file is too large for a statement (max 5 MB). Export a shorter date range.'), 'bad'); }
+  bulkRead(file);
+});
 A.claimno = el => formModal({
   title: 'Reject payment', submit: 'Reject', fields: [{ name: 'why', label: 'Reason (sent to resident)', required: true, value: t('UTR not found in our account') }],
-  onSubmit: v => { const c = Store.get(el.dataset.id); if (c) { Store.patch(c.id, { status: 'rejected', reason: v.why }); notify({ to: 'res', resId: c.resId, title: t('Payment not verified'), body: v.why }); toast('Rejected'); } },
+  onSubmit: v => { const c = Store.get(el.dataset.id); if (c) { Store.patch(c.id, { status: 'rejected', reason: v.why }); const used = applyAdvance(c.resId); notify({ to: 'res', resId: c.resId, title: t('Payment not verified'), body: v.why }); toast(used ? t('Rejected. {a} advance was adjusted against the open bill.', { a: inr(used) }) : 'Rejected'); } },
 });
 A.meterok = el => {
   const m = Store.get(el.dataset.id);
@@ -280,7 +407,7 @@ A.hkack = el => { Store.patch(el.dataset.id, { ack: true }); render(); };
 A.hkreassign = el => {
   const x = Store.get(el.dataset.id);
   formModal({
-    title: `${t('Reassign')} · ${x.roomNo}`, fields: [{ name: 'staff', label: 'Housekeeping staff', type: 'select', options: hkStaff().filter(s => s.status === 'active').map(s => ({ v: s.id, l: s.name })), value: x.staffId, required: true }, { name: 'date', label: 'Date', type: 'date', value: today() }],
+    title: `${t('Reassign')} · ${roomName(x.roomId)}`, fields: [{ name: 'staff', label: 'Housekeeping staff', type: 'select', options: hkStaff().filter(s => s.status === 'active').map(s => ({ v: s.id, l: s.name })), value: x.staffId, required: true }, { name: 'date', label: 'Date', type: 'date', value: today() }],
     onSubmit: v => { const s = staffById(v.staff); Store.put('hkt', { ...x, id: `hkt-${v.date}-${x.roomId}-re${Date.now().toString(36)}`, _u: null, date: v.date, staffId: s.id, staffName: s.name, status: 'pending', reason: '', doneAt: null, ack: false }); Store.patch(x.id, { ack: true }); notify({ to: 'staff', staffId: s.id, title: t('Room assigned'), body: `${x.roomNo} · ${fmtShort(v.date)}` }); toast('Reassigned'); }
   });
 };
@@ -328,6 +455,11 @@ A.bed = el => {
   sheet(`${t('Bed')} ${room.no}-${b.id}`, `<div class="group">${li({ icon: 'userplus', ic: 'ok', t: t('Check in a resident here'), act: 'checkin', attrs: `data-bed="${room.id}|${b.id}"` })}${li({ icon: 'wrench', ic: 'bad', t: t('Block for repair'), act: 'bedmnt', attrs: `data-room="${room.id}" data-bed="${b.id}"` })}</div>`);
 };
 A.bedmnt = el => { setBed(el.dataset.room, el.dataset.bed, { status: 'mnt' }); closeModal(); render(); toast('Bed blocked'); };
+// a hostel that has blocks: every room must say which one (the block being worked on is filled in already)
+const roomBlockField = (value, info) => (blocksOn() ? [{
+  name: 'block', label: 'Block', type: 'select', required: true, value: value || blockScope() || '', info,
+  options: [{ v: '', l: t('Select block') }, ...hostelBlocks().map(b => ({ v: b.k, l: b.l }))]
+}] : []);
 function roomForm(room) {
   const r = room || {};
   const livingInRoom = r.id ? activeRes().filter(x => x.roomId === r.id) : [];
@@ -336,15 +468,12 @@ function roomForm(room) {
     title: room ? `${t('Edit room')} ${r.no}` : 'Add room', submit: room ? 'Save' : 'Add room',
     fields: [
       { name: 'no', label: 'Room number', value: r.no, required: true, maxlength: 20, pattern: /^[A-Za-z0-9][A-Za-z0-9 \-\/.]{0,19}$/ }, { name: 'floor', label: 'Floor', value: r.floor || `${t('Floor')} 1`, required: true, maxlength: 30 },
-      ...(blocksOn() ? [{
-        name: 'block', label: 'Block', type: 'select', value: roomBlock(r),
-        options: [{ v: '', l: t('Not in a block') }, ...hostelBlocks().map(b => ({ v: b.k, l: b.l }))],
-        info: t('Everyone living in this room counts as being in this block. Beds, bills and the head count stay with the hostel.')
-      }] : []),
+      ...roomBlockField(roomBlock(r), t('Everyone living in this room counts as being in this block. Beds, bills and the head count stay with the hostel.')),
       { name: 'beds', label: 'Number of beds', type: 'number', int: true, value: r.beds ? r.beds.length : '', placeholder: 'e.g. 2', min: 1, max: 12, required: true }, { name: 'rent', label: 'Rent per bed (₹/month)', type: 'number', value: r.rent, min: 0, required: true },
       { name: 'bedRents', label: 'Different rent for each bed (optional)', value: bedsOf(r).some(b => +b.rent > 0 && +b.rent !== +r.rent) ? bedsOf(r).map(b => bedRent(r, b.id)).join(', ') : '', plain: true, full: true, maxlength: 80, placeholder: 'e.g. 11000, 11500', hint: t('One amount per bed in order (Bed A, Bed B...), separated by commas. Leave empty to charge every bed the rent above. Residents already living here keep their own rent.') },
       ...(depositOn() && S().deposit.mode === 'per_bed' ? [{ name: 'deposit', label: 'Security deposit per bed (₹)', type: 'number', value: r.deposit || '', min: 0, max: 500000, placeholder: t('e.g. 10000') }] : []),
       { name: 'ac', label: 'AC room', type: 'checkbox', value: r.ac },
+      ...upiRoomFields(r, roomBlock(r) || blockScope() || ''),
       ...(room ? [{
         type: 'html',
         html: `
@@ -369,6 +498,11 @@ function roomForm(room) {
         `
       }] : [])
     ],
+    onChange: (v, form, changed) => {
+      if (room || (changed !== 'floor' && changed !== 'block') || !form.elements.upiRent) return;
+      const f = upiFloorSet(S().pay || {}, v.block || '', String(v.floor || '').trim());
+      for (const [name, val] of [['upiRent', f.rent], ['upiElec', f.elec]]) { const el = form.elements[name]; el.value = val || ''; el.dispatchEvent(new Event('change', { bubbles: true })); }
+    },
     danger: room && !hasLiving ? { label: 'Delete room', run: () => confirmBox(t('Delete room {r}?', { r: r.no }), () => { Store.remove(r.id); toast('Room deleted'); }, 'Delete', 'bad') } : null,
     onSubmit: v => {
       v.no = String(v.no || '').replace(/\s+/g, ' ').trim();
@@ -380,7 +514,9 @@ function roomForm(room) {
       if (bedRents.some(n => isNaN(n) || n < 0 || n > 500000)) return 'Bed rents must be amounts, e.g. 11000, 11500';
       if (bedRents.length > ids.length) return 'More bed rents than beds';
       const beds = ids.map((id, i) => { const b = { ...(cur.find(x => x.id === id) || { id, status: 'vac' }) }; const br = bedRents[i]; if (br > 0 && br !== +v.rent) b.rent = br; else delete b.rent; return b; });
-      Store.put('room', { ...r, id: r.id || `room-${slug(v.no)}-${uid()}`, no: v.no, floor: v.floor, block: blocksOn() ? v.block || '' : r.block || '', rent: v.rent, ...(S().deposit.mode === 'per_bed' ? { deposit: +v.deposit > 0 ? +v.deposit : 0 } : {}), ac: v.ac, sharing: v.beds, beds });
+      const rid = r.id || `room-${slug(v.no)}-${uid()}`;
+      Store.put('room', { ...r, id: rid, no: v.no, floor: v.floor, block: blocksOn() ? v.block || '' : r.block || '', rent: v.rent, ...(S().deposit.mode === 'per_bed' ? { deposit: +v.deposit > 0 ? +v.deposit : 0 } : {}), ac: v.ac, sharing: v.beds, beds });
+      upiSetRoom(rid, v.upiRent, v.upiElec).catch(e => toast(e.message, 'bad'));
       toast(room ? 'Room updated' : 'Room added');
     },
   });
@@ -397,7 +533,7 @@ A.delroom = el => {
   confirmBox(t('Delete room {r}? All its beds will be removed. This cannot be undone.', { r: r.no }), () => {
     Store.remove(r.id);
     closeModal();
-    toast(t('Room {r} deleted ✓', { r: r.no }), 'ok');
+    toast(t('Room {r} deleted ✓', { r: roomName(r.id) }), 'ok');
     render();
   }, t('Delete room'), 'bad');
 };
@@ -415,7 +551,7 @@ A.bulkrooms = () => {
       { name: 'rent', label: 'Rent per bed (₹/month)', type: 'number', min: 0, placeholder: 'e.g. 6500', required: true },
       ...(depositOn() && S().deposit.mode === 'per_bed' ? [{ name: 'deposit', label: 'Security deposit per bed (₹)', type: 'number', min: 0, max: 500000, placeholder: 'e.g. 10000' }] : []),
       { name: 'ac', label: 'AC rooms', type: 'checkbox', value: false },
-      ...(blocksOn() ? [{ name: 'block', label: 'Block', type: 'select', options: [{ v: '', l: t('None') }, ...hostelBlocks().map(b => ({ v: b.k, l: b.l }))] }] : [])
+      ...roomBlockField('')
     ],
     onSubmit: v => {
       const fls = String(v.floors || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -451,6 +587,9 @@ A.bulkrooms = () => {
 
       const hasConflict = previewList.some(p => p.conflict);
       const totalBeds = previewList.reduce((s, p) => s + p.beds, 0);
+
+      const noUpi = upiNewFloors(v.block || '', [...new Set(previewList.map(x => x.floor))]);
+      const upiFields = noUpi.length ? upiRoomFields({ floor: '' }, v.block || '').map(f => ({ ...f, hint: t('For the new floors: {f}', { f: noUpi.join(', ') }) })) : [];
 
       // Open Step 2: Confirmation & Preview Modal with Inline Editing
       setTimeout(() => {
@@ -512,9 +651,10 @@ A.bulkrooms = () => {
                   </table>
                 </div>
               `
-            }
+            },
+            ...upiFields
           ],
-          onSubmit: async () => {
+          onSubmit: async u => {
             const batchNos = new Set();
             for (const p of previewList) {
               if (!p.no) return t('Every room must have a valid room number');
@@ -540,6 +680,7 @@ A.bulkrooms = () => {
               const res = await commitRoomsCancellable(plan.createdRooms, fls.length, () => stopped, (n, tot) => { if (sb) sb.textContent = t('Creating {n} of {t}…', { n, t: tot }); });
               if (res.cancelled) { modalOnClose = null; render(); toast(t('Bulk setup cancelled. No rooms were created.'), 'warn'); return false; }
               modalOnClose = null;
+              await upiSetFloors(v.block || '', noUpi, u.upiRent, u.upiElec);
               closeModal();
               toast(t('Bulk setup complete: {r} rooms with {b} beds created across {f} floors ✓', {
                 r: res.roomCount,
@@ -1133,13 +1274,24 @@ PAGES.residents = {
       act: 'signupview', attrs: `data-id="${a.id}"`, end: badge('Review', 'acc'),
     })).join(''), t('They filled the form themselves. Open one to check it, give them a bed and set the rent.')) : ''}
       <div class="tool">${searchBox('res', 'Search name, mobile, room')}${chips('res', [['active', 'Living'], ['due', 'With dues'], ['notice', 'On notice'], ['left', 'Left'], ['all', 'All']], 'active')}</div>
-      ${list.length ? `<div class="group">${list.slice(0, ui.lim.res || 60).map(r => { const due = resDue(r.id); return li({ lead: avatar(r.name), t: r.name, d: `${blocksOn() && !blockScope() ? blockName(resBlock(r)) + ' · ' : ''}${roomName(r.roomId)}-${r.bed} · ${r.phone}${r.status !== 'active' ? ' · ' + t(r.status === 'left' ? 'Left' : 'On notice') : ''}`, end: due ? `<b class="${resOverdue(r.id) ? 'bad-t' : ''}">${inr(due)}</b>` : badge('Paid', 'ok'), act: 'go', attrs: `data-to="residents/${r.id}"` }); }).join('')}</div>${list.length > (ui.lim.res || 60) ? `<div style="text-align:center;margin-top:12px">${btn('Show more', 'more', 'data-key="res" data-per="60"', 'sm')}</div>` : ''}` : `<div class="card">${empty('No residents found', 'Try another search or filter.')}</div>`}`;
+      ${list.length ? `<div class="group">${list.slice(0, ui.lim.res || 60).map(r => { const due = resDue(r.id); return li({ lead: avatar(r.name), t: r.name, d: `${roomName(r.roomId)}-${r.bed} · ${r.phone}${r.status !== 'active' ? ' · ' + t(r.status === 'left' ? 'Left' : 'On notice') : ''}`, end: due ? `<b class="${resOverdue(r.id) ? 'bad-t' : ''}">${inr(due)}</b>` : badge('Paid', 'ok'), act: 'go', attrs: `data-to="residents/${r.id}"` }); }).join('')}</div>${list.length > (ui.lim.res || 60) ? `<div style="text-align:center;margin-top:12px">${btn('Show more', 'more', 'data-key="res" data-per="60"', 'sm')}</div>` : ''}` : `<div class="card">${empty('No residents found', 'Try another search or filter.')}</div>`}`;
   },
 };
+// This month's bill, line by line, with what is still due. Earlier months show only as one total, if unpaid.
 function billBreakdownCard(id) {
-  const rows = billBreakdown(id, 4); if (!rows.length) return '';
-  const cols = [['rent', 'Rent'], ['electricity', 'Electricity'], ['late', 'Late fee'], ['laundry', 'Laundry'], ['penalty', 'Penalty'], ['other', 'Other']].filter(([k]) => rows.some(r => r[k] > 0));
-  return `<div class="group-t">${esc(t('Bill breakdown'))}</div><div class="card" style="padding:0;overflow:auto"><table class="tbl nw-tbl" style="width:100%;font-size:13px"><thead><tr><th>${esc(t('Month'))}</th>${cols.map(([, l]) => `<th style="text-align:right">${esc(t(l))}</th>`).join('')}<th style="text-align:right">${esc(t('Total'))}</th><th style="text-align:right">${esc(t('Due'))}</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(fmtYM(r.ym))}</td>${cols.map(([k]) => `<td style="text-align:right">${r[k] ? inr(r[k]) : '—'}</td>`).join('')}<td style="text-align:right"><b>${inr(r.total)}</b></td><td style="text-align:right">${r.due > 0 ? `<b class="bad-t">${inr(r.due)}</b>` : badge('Paid', 'ok')}</td></tr>`).join('')}</tbody></table></div>`;
+  const all = billBreakdown(id, 1000), month = all.find(r => r.ym === ymOf(today()));
+  const other = round2(sum(all.filter(r => r !== month), r => sum(r.lines, l => l.due)));
+  const advance = (resById(id) || {}).credit || 0;
+  if (!month && !other && !advance) return '';
+  const lines = month ? month.lines : [];
+  const names = { rent: 'Rent', electricity: 'Electricity', late: 'Late fee', laundry: 'Laundry', penalty: 'Penalty' };
+  const order = Object.keys(names), at = l => (order.indexOf(l.type) + 1) || 99;
+  const state = l => (l.due > 0 ? '' : l.wait > 0 ? badge('Checking', 'warn') : badge('Paid', 'ok'));
+  const line = (label, tag, value, cls) => `<div class="bbd-l ${cls || ''}"><span>${esc(label)}</span>${tag}<b>${value}</b></div>`;
+  const total = round2(sum(lines, l => l.amount)), due = round2(sum(lines, l => l.due) + other);
+  const less = [['Advance adjusted', 'adv'], ['Paid', 'paid'], ['Waived', 'waived'], ['Being checked', 'wait']]
+    .map(([label, k]) => [label, round2(sum(lines, l => l[k] || 0))]).filter(x => x[1] > 0).map(([label, v]) => line(t(label), '', `- ${inr(v)}`, 'ok')).join('');
+  return `<div class="group-t">${esc(t('Bill breakdown'))} · ${esc(fmtYM(ymOf(today())))}</div><div class="card" style="padding:0">${[...lines].sort((a, b) => at(a) - at(b)).map(l => line(names[l.type] ? t(names[l.type]) : l.title, state(l), inr(l.amount))).join('') || `<p class="bbd-none">${esc(t('No bill yet'))}</p>`}${lines.length ? line(t('Total'), '', inr(total), 'sum') : ''}${less}${other ? line(t('Other months due'), '', inr(other)) : ''}${line(t('To pay'), '', inr(due), due ? 'due' : 'ok')}${advance ? line(t('Advance left'), '', inr(advance), 'ok') : ''}</div>`;
 }
 function residentDetail(id) {
   if (ctx().role === 'emitra') {
@@ -1157,7 +1309,7 @@ function residentDetail(id) {
   const pen = penaltyDue(id), ahead = advPaidAhead(id);
   const ld = Store.all('laundry').filter(l => l.resId === id && ymOf(l.date) === ymOf(today()));
   return `<div class="row" style="margin:6px 0 10px">${btn('Residents', 'go', 'data-to="residents"', 'ghost sm', 'back')}</div>
-    <div class="hero ${showFin && due ? '' : 'ok'}"><div class="row nw" style="gap:14px">${avatar(r.name)}<div style="min-width:0;flex:1"><b style="font-size:20px">${esc(r.name)}</b><div class="muted sm">${blocksOn() ? esc(blockName(resBlock(r))) + ' · ' : ''}${esc(roomName(r.roomId))}-${esc(r.bed)} · ${t('since')} ${fmtDate(r.checkIn)}${r.status === 'left' ? ' · ' + t('left') + ' ' + fmtDate(r.left) : ''}</div></div></div>
+    <div class="hero ${showFin && due ? '' : 'ok'}"><div class="row nw" style="gap:14px">${avatar(r.name)}<div style="min-width:0;flex:1"><b style="font-size:20px">${esc(r.name)}</b><div class="muted sm">${esc(roomName(r.roomId))}-${esc(r.bed)} · ${t('since')} ${fmtDate(r.checkIn)}${r.status === 'left' ? ' · ' + t('left') + ' ' + fmtDate(r.left) : ''}</div></div></div>
       ${showFin ? `<div style="margin-top:14px" class="muted sm">${esc(t(due ? 'Total due' : 'No dues'))}</div><div class="big">${inr(due)}</div>${r.credit > 0 ? `<div class="sm">${esc(t('Advance credit'))}: ${inr(r.credit)}</div>` : ''}${pen > 0 ? `<div class="sm bad-t">${esc(t('Includes penalty'))}: ${inr(pen)}</div>` : ''}${ahead.length ? `<div class="sm ok-t">${esc(t('Rent paid up to {m}', { m: fmtYM(ahead[ahead.length - 1]) }))}</div>` : ''}` : ''}
       <div class="row" style="margin-top:14px">${showFin && living ? btn('Record payment', 'pay', `data-res="${id}"`, 'primary sm', 'rupee') : ''}${showFin && due ? btn('Send bill', 'sendbill', `data-res="${id}"`, 'sm', 'wa') : `<a class="btn sm" href="${esc(waUrl(r.phone, `Hi ${r.name.split(' ')[0]}, `))}" target="_blank" rel="noopener">${ico('wa', 'sm')}WhatsApp</a>`}<a class="btn sm" href="tel:${esc(r.phone)}">${ico('phone', 'sm')}${esc(t('Call'))}</a></div></div>
     <div class="grid g2" style="margin-top:14px">
@@ -2157,7 +2309,11 @@ A.invedit = el => {
       { name: 'waive', label: 'Waive (discount) ₹', type: 'number', value: i.waived || 0, min: 0 },
       { name: 'due', label: 'Due date', type: 'date', value: i.due }
     ],
-    danger: !i.paid ? { label: 'Delete bill', run: () => confirmBox(t('Delete this bill?'), () => { Store.remove(i.id); toast('Bill deleted'); }, 'Delete', 'bad') } : null,
+    danger: !i.paid ? { label: 'Delete bill', run: () => confirmBox(t('Delete this bill?'), () => {
+      // a late fee the owner deletes must stay deleted: without this mark the next check would add it again
+      if (i.type === 'late' && i.sourceInvId) Store.patch(i.sourceInvId, { noLate: true });
+      Store.remove(i.id); toast('Bill deleted');
+    }, 'Delete', 'bad') } : null,
     onSubmit: v => {
       if (v.amount < (i.paid || 0)) return 'Amount cannot be less than what is already paid';
       Store.patch(i.id, { amount: v.amount, waived: v.waive || 0, due: v.due });
@@ -2273,12 +2429,16 @@ A.addinv = el => formModal({
 // One money row for every Payments tab: the name wraps (never "Shi…"), amount on the right, actions underneath on a phone.
 const pillb = (label, act, attrs = '', cls = '', icon = '') => `<button type="button" class="pillbtn ${cls}" data-act="${act}" ${attrs}>${icon ? ico(icon, 'xs') : ''}<span>${esc(t(label))}</span></button>`;
 const prow = o => `<div class="prow ${o.act ? 'tap' : ''}" ${o.act ? `role="button" tabindex="0" data-act="${o.act}" ${o.attrs || ''}` : ''}>${o.lead || ''}<div class="prow-b"><b class="prow-t">${o.t}</b><span class="prow-s">${o.s || ''}</span>${o.note ? `<span class="prow-n">${o.note}</span>` : ''}${o.tags ? `<span class="prow-g">${o.tags}</span>` : ''}</div>${o.amt != null ? `<div class="prow-m"><b class="${o.mc || ''}">${o.amt}</b>${o.ms ? `<small>${esc(o.ms)}</small>` : ''}</div>` : ''}${o.acts ? `<div class="prow-a">${o.acts}</div>` : ''}</div>`;
+// what one resident owes, rent (with late fee and other charges) and electricity apart
+const duesParts = id => { const open = openInv(id), of = elec => round2(sum(open.filter(i => (i.type === 'electricity') === elec), invBal)); return [['Rent', of(false)], ['Electricity', of(true)]].filter(x => x[1] > 0).map(([l, v]) => `${esc(t(l))} ${inr(v)}`).join(' · '); };
 PAGES.payments = {
   title: 'Payments', mod: 'payments',
   render() {
-    const tab = (curTab('pay', 'dues') === 'deps' && !depositOn()) ? 'dues' : curTab('pay', 'dues'), claims = Store.all('claim').filter(c => c.status === 'pending');
+    const saved = curTab('pay', 'dues'), tab = ['dues', 'claims', 'statement', 'history'].includes(saved) ? saved : 'dues', claims = Store.all('claim').filter(c => c.status === 'pending');
     const dues = dueList(), ym = ymOf(today());
     const coll = sum(payments().filter(p => ymOf(p.date) === ym && p.mode !== 'deposit'), p => p.amount);
+    const rs = claims.length && typeof reconState === 'function' ? reconState() : null;
+    if (rs && rs.matched.length) setTimeout(() => { if (autoSettle()) render(); }, 0);
     let body = '';
     const pstat = (l, v, sub, kind) => kpi(l, v, sub, kind);
     const pair = (...x) => `<span class="btn-pair">${x.join('')}</span>`;
@@ -2286,150 +2446,43 @@ PAGES.payments = {
       const list = dues.filter(x => needle('pay', x.r.name, roomName(x.r.roomId)));
       const nOd = dues.filter(x => x.od).length;
       body = `<div class="pstats">${pstat('Pending', inr(sum(dues, x => x.due)), t('{n} residents', { n: dues.length }), dues.length ? 'warn' : '')}${pstat('Overdue', nOd, t('residents'), nOd ? 'bad' : '')}${pstat('Collected', inr(coll), fmtYM(ym), 'ok')}</div>
-        <div class="tool">${searchBox('pay', 'Search resident or room')}<span class="sp"></span>${pair(btn('Monthly billing', 'monthlybatch', '', 'primary', 'cal'), dues.length ? (() => { const bp = bulkMailPlan('bill'), left = bp.todo.length + bp.noEmail.length; return left ? btn(t('E-mail all ({n})', { n: left }), 'billall', '', '', 'mail') : bp.blocked.length ? btn(t('Pending ({n})', { n: bp.blocked.length }), 'monthlybatch', '', 'warn-soft', 'alert') : btn('Sent today', 'billall', '', 'ok-soft', 'check'); })() : '')}</div>
+        ${billTasks()}
+        <div class="tool">${searchBox('pay', 'Search resident or room')}<span class="sp"></span>${btn('Record cash payment', 'pay', '', 'primary', 'rupee')}</div>
         ${list.length ? `<div class="group">${list.map(x => prow({
           lead: avatar(x.r.name), t: `<button class="linkish" data-act="go" data-to="residents/${x.r.id}">${esc(x.r.name)}</button>`,
-          s: `${esc(roomName(x.r.roomId))} · ${openInv(x.r.id).map(i => esc(t(INV_TYPES[i.type] || i.type))).filter((v, i, a) => a.indexOf(v) === i).join(', ')}`,
-          tags: x.od ? badge('Overdue', 'bad') : '', amt: inr(x.due), mc: x.od ? 'bad-t' : '',
+          s: `${esc(roomName(x.r.roomId))} · ${duesParts(x.r.id)}`,
+          tags: (x.od ? badge('Overdue', 'bad') : '') + (claims.some(c => c.resId === x.r.id) ? badge('Payment to check', 'warn') : ''), amt: inr(x.due), mc: x.od ? 'bad-t' : '',
           acts: `${btn('Send bill', 'sendbill', `data-res="${x.r.id}"`, 'sm', 'wa')}${btn('Receive', 'pay', `data-res="${x.r.id}"`, 'sm primary', 'rupee')}`
         })).join('')}</div>` : `<div class="card">${empty('No dues ', 'Everyone has paid.')}</div>`}`;
     } else if (tab === 'claims') {
-      const list = Store.all('claim').slice().sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || (b.ts > a.ts ? 1 : -1)).slice(0, 80);
-      const stc = { pending: ['Pending', 'warn'], approved: ['Approved', 'ok'] };
-      body = list.length ? `<div class="group">${list.map(c => { const r = resById(c.resId), [lbl, cls] = stc[c.status] || ['Rejected', 'bad']; return prow({
+      // this month's claims only; one still waiting for a check stays, however old, so it is never lost
+      const list = Store.all('claim').filter(c => c.status === 'pending' || ymOf(c.date || String(c.ts || '')) === ymOf(today())).sort((a, b) => (b.ts > a.ts ? 1 : -1));
+      const st = reconState(), why = c => { if (!st) return ''; const k = Object.keys(RECON_WHY).find(k => st[k].some(x => x.claim.id === c.id)); return k ? badge(RECON_WHY[k][0], RECON_WHY[k][1]) : ''; };
+      const card = c => { const r = resById(c.resId); return prow({
         lead: avatar(r ? r.name : '?'), t: esc(r ? r.name : '—'), s: `${r ? esc(roomName(r.roomId)) + ' · ' : ''}${fmtShort(c.date)}${c.utr ? ' · UTR ' + esc(c.utr) : ''}`,
-        tags: badge(lbl, cls), amt: inr(c.amount),
-        acts: c.status === 'pending' ? `${btn('View', 'claimview', `data-id="${c.id}"`, 'sm')}${btn('Approve', 'claimok', `data-id="${c.id}"`, 'sm ok', 'check')}` : ''
-      }); }).join('')}</div>` : `<div class="card">${empty('No UPI payments yet', 'When residents pay by UPI and enter the UTR in their app, it shows here.')}</div>`;
+        tags: kindTag(c) + (c.status === 'pending' ? why(c) : ''), amt: inr(c.received || c.amount),
+        acts: c.status === 'pending' ? btn('Review', 'claimview', `data-id="${c.id}"`, 'sm ok') : ''
+      }); };
+      const part = (label, rows) => (rows.length ? `<div class="pgh"><b>${esc(t(label))}</b><span>${rows.length}</span></div><div class="group">${rows.map(card).join('')}</div>` : '');
+      body = list.length ? part('Waiting for your check', list.filter(c => c.status === 'pending')) + part('Approved', list.filter(c => c.status === 'approved')) + part('Rejected', list.filter(c => c.status !== 'pending' && c.status !== 'approved'))
+        : `<div class="card">${empty('No UPI claims this month', 'When residents pay by UPI and enter the UTR in their app, it shows here.')}</div>`;
     } else if (tab === 'statement') {
-      const all = Store.all('stmt_tx').slice().sort(by('ts', -1));
-      const REVIEW = ['probable', 'amount_mismatch', 'multiple_candidates'], DONE = ['matched', 'already_reconciled'];
-      const nRev = all.filter(x => REVIEW.includes(x.status)).length, nUn = all.filter(x => x.status === 'unmatched').length, nOk = all.filter(x => DONE.includes(x.status)).length;
-      const sf = curFlt('stmtf', 'all');
-      const st = { matched: ['Matched', 'ok'], exact: ['Exact match', 'ok'], probable: ['Probable match', 'info'], amount_mismatch: ['Amount mismatch', 'warn'], multiple_candidates: ['Multiple candidates', 'warn'], unmatched: ['Unmatched', 'bad'], duplicate: ['Duplicate ref', 'mute'], already_reconciled: ['Reconciled', 'ok'] };
-      const list = all.filter(c => (sf === 'all' || (sf === 'review' && REVIEW.includes(c.status)) || (sf === 'unmatched' && c.status === 'unmatched') || (sf === 'done' && DONE.includes(c.status))) && needle('stmt', c.narration, c.ref, c.amount, (resById(c.resId) || {}).name));
-      body = `<div class="pstats">${pstat('Needs review', nRev, '', nRev ? 'warn' : '')}${pstat('Unmatched', nUn, '', nUn ? 'bad' : '')}${pstat('Matched', nOk, t('of {n} credits', { n: all.length }), 'ok')}</div>
-        <div class="tool">${searchBox('stmt', 'Search statement transactions')}<span class="sp"></span>${btn('Import statement (CSV)', 'importstmt', '', 'primary', 'upload')}</div>
-        ${all.length ? `<div class="tool">${chips('stmtf', [['all', 'All'], ['review', 'Needs review'], ['unmatched', 'Unmatched'], ['done', 'Matched']], 'all')}</div>` : ''}
-        ${list.length ? `<div class="group">${list.map(c => { const r = c.resId && resById(c.resId), [lbl, cls] = st[c.status] || [c.status || 'Pending', 'warn']; return prow({
-          lead: r ? avatar(r.name) : `<span class="prow-ic">${ico('rupee', 'sm')}</span>`, t: esc(r ? r.name : (c.narration || t('Unknown sender'))),
-          s: `${fmtShort(c.date)}${c.ref ? ' · ' + esc(c.ref) : ''}`, note: r && c.narration ? esc(c.narration) : '', tags: badge(lbl, cls), amt: inr(c.amount), mc: 'ok-t',
-          acts: DONE.includes(c.status) ? '' : btn('Confirm / Link', 'stmtconfirm', `data-id="${c.id}"`, 'sm ok', 'check')
-        }); }).join('')}</div>` : `<div class="card">${all.length ? empty('Nothing here', 'No transactions match this filter.') : empty('No statement credits imported yet', 'Import your bank statement (CSV) to verify resident UPI claims without gateway fees. Clear UTR matches confirm automatically; unclear ones wait for your review.')}</div>`}`;
+      body = reconPage();
     } else if (tab === 'history') {
       const mf = curFlt('payhm', 'all'), modeOf = x => x.mode === 'cash' ? 'cash' : x.mode === 'deposit' ? 'deposit' : 'upi';
       const list = payments().filter(x => (mf === 'all' || modeOf(x) === mf) && needle('payh', (resById(x.resId) || {}).name, x.ref, x.no)).sort(by('date', -1));
       const months = {}; list.forEach(x => (months[ymOf(x.date)] = months[ymOf(x.date)] || []).push(x));
       body = `<div class="tool">${searchBox('payh', 'Search name, UTR, receipt')}<span class="sp"></span>${pair(orgEnabled('cashfree') ? btn('Reconcile', 'reconcilepay', '', '', 'sync') : '', btn('Export', 'exportpay', '', '', 'download'))}</div>
-        <div class="tool">${chips('payhm', [['all', 'All'], ['upi', 'UPI'], ['cash', 'Cash'], ['deposit', 'Deposit']], 'all')}</div>
+        <div class="tool">${chips('payhm', [['all', 'All'], ['upi', 'UPI'], ['cash', 'Cash']], 'all')}</div>
         ${list.length ? Object.keys(months).sort().reverse().map(m => { const act = months[m].filter(x => !x.reversed); return `<div class="pgh"><b>${esc(fmtYM(m))}</b><span>${inr(sum(act, x => x.amount))} · ${t('{n} payments', { n: act.length })}</span></div>
           <div class="group">${months[m].map(x => { const r = resById(x.resId); return prow({
             act: 'receipt', attrs: `data-id="${x.id}"`, lead: avatar(r ? r.name : '?'), t: esc(r ? r.name : '—'),
             s: `${fmtShort(x.date)} · ${esc(x.mode.toUpperCase())}${x.ref ? ' · ' + esc(x.ref) : x.no ? ' · ' + esc(x.no) : ''}`, tags: x.reversed ? badge('REVERSED', 'bad') : '', amt: inr(x.amount), mc: x.reversed ? 'bad-t' : ''
           }); }).join('')}</div>`; }).join('') : `<div class="card">${empty('No payments found', 'Payments you record or confirm appear here.')}</div>`}`;
-    } else {
-      const list = Store.all('dep').slice().sort(by('date', -1));
-      const held = sum(activeRes(), r => sum(resInvoices(r.id).filter(i => i.type === 'deposit'), i => i.paid || 0));
-      const sd = { pending: ['Pending', 'warn'], paid: ['Refunded', 'ok'], debt: ['Debt', 'bad'] };
-      body = `<div class="pstats">${pstat('Deposits held', inr(held), t('{n} residents', { n: activeRes().length }))}${pstat('Refunds pending', inr(sum(list.filter(d => d.status === 'pending'), d => d.refund)), '', 'warn')}</div>
-        ${list.length ? `<div class="group">${list.map(d => { const [lbl, cls] = sd[d.status] || ['Closed', 'ok']; return prow({
-          lead: avatar((resById(d.resId) || {}).name || '?'), t: esc((resById(d.resId) || {}).name || '—'),
-          s: `${fmtShort(d.date)} · ${t('Deposit')} ${inr(d.deposit)} · ${t('adjusted')} ${inr(d.settled + d.deductions)}`, tags: badge(lbl, cls), amt: inr(d.refund), ms: t('refund'),
-          acts: `${btn('Statement', 'depstatement', `data-id="${d.id}"`, 'sm')}${d.status === 'pending' ? btn('Mark refunded', 'depok', `data-id="${d.id}"`, 'sm ok') : ''}`
-        }); }).join('')}</div>` : `<div class="card">${empty('No checkouts yet')}</div>`}`;
     }
-    return `${head('Payments', t('{c} collected in {m} · {d} pending', { c: inr(coll), m: fmtYM(ym), d: inr(sum(dues, x => x.due)) }), btn('Record cash payment', 'pay', '', 'primary', 'plus'))}
-      ${seg('pay', [['dues', 'Dues'], ['claims', 'UPI claims', claims.length], ['statement', 'Bank statement'], ['history', 'History'], ...(depositOn() ? [['deps', 'Deposits']] : [])], 'dues')}${body}`;
+    return `${head('Payments', t('{c} collected in {m} · {d} pending', { c: inr(coll), m: fmtYM(ym), d: inr(sum(dues, x => x.due)) }))}
+      ${seg('pay', [['dues', 'Dues'], ['claims', 'UPI claims', claims.length], ['statement', 'Reconciliation Summary'], ['history', 'History']], 'dues')}${body}`;
   },
-};
-A.importstmt = () => {
-  formModal({
-    title: 'Import Bank Statement (CSV) & Auto-Reconcile',
-    submit: 'Apply these results',
-    wide: true,
-    note: t('Pick the CSV file you downloaded from your bank (or paste it). You will see exactly what will happen below before anything is saved.'),
-    fields: [
-      { type: 'html', html: `<label class="f">${esc(t('CSV file'))}</label><input type="file" id="stmtFile" accept=".csv,.txt,text/csv,text/plain">` },
-      { name: 'csvText', label: 'Or paste the statement here', type: 'textarea', required: true, full: true, hint: 'Works with HDFC, ICICI, SBI, Axis, Kotak, PNB, Bank of Baroda, Canara, Union, Yes, IDFC, IndusInd, Federal, PhonePe, Paytm and similar exports.' },
-      { name: 'autoConfirm', label: 'Automatically confirm exact UTR & amount matches', type: 'checkbox', value: true }
-    ],
-    preview: v => {
-      if (!v.csvText || !v.csvText.trim()) return '';
-      try {
-        const rows = parseBankStatement(v.csvText), credits = rows.filter(r => r.direction === 'CR'), m = rows.meta || {};
-        if (!credits.length) return `<div class="note warn">${esc(t('No credit (money received) rows found in this statement.'))}</div>`;
-        const d = reconcileBankStatement(rows, { autoConfirm: v.autoConfirm !== false, dryRun: true }), sm = d.summary;
-        const line = (x, tag) => `<div class="stm-l">${tag}<span class="stm-n">${esc(((x.res || (x.claim && resById(x.claim.resId)) || {}).name) || (x.row.narration || '').slice(0, 34) || '—')}</span><b>${inr(x.row.amount)}</b></div>`;
-        const part = (n, lbl, cls) => `<div class="stm-c ${cls}"><b>${n}</b><span>${esc(t(lbl))}</span></div>`;
-        return `<div class="stm-p"><div class="stm-h">${esc(t('{n} credits found in {r} rows', { n: credits.length, r: rows.length }))} <span class="muted xs">· ${esc(t('header on line {l}', { l: m.headerRow || 1 }))}</span></div>
-          <div class="stm-g">${part(sm.autoMatched, 'Will be confirmed', 'ok')}${part(sm.probableMatch + sm.amountMismatch, 'Need your review', 'warn')}${part(sm.unmatched, 'Unmatched', 'bad')}${part(sm.duplicate, 'Duplicate', 'mute')}</div>
-          ${d.exactMatches.length ? `<div class="stm-t">${esc(t('Will be confirmed'))}</div>${d.exactMatches.slice(0, 6).map(x => line(x, ico('check', 'xs'))).join('')}${d.exactMatches.length > 6 ? `<div class="muted xs">+${d.exactMatches.length - 6} ${esc(t('more'))}</div>` : ''}` : ''}
-          ${d.probableMatches.length + d.amountMismatches.length ? `<div class="stm-t">${esc(t('Need your review'))}</div>${[...d.probableMatches, ...d.amountMismatches].slice(0, 4).map(x => line(x, ico('alert', 'xs'))).join('')}` : ''}</div>`;
-      } catch (e) {
-        return `<div class="note warn">${esc(e.message)}</div>`;
-      }
-    },
-    onSubmit: v => {
-      try {
-        const rows = parseBankStatement(v.csvText);
-        const report = reconcileBankStatement(rows, { autoConfirm: v.autoConfirm });
-        toast(t('Reconciliation complete: {c} auto-confirmed, {m} need review', {
-          c: report.autoConfirmedCount,
-          m: report.probableMatches.length + report.amountMismatches.length
-        }), 'ok');
-        closeModal();
-        render();
-      } catch (err) {
-        return err.message;
-      }
-    }
-  });
-};
-
-// a CSV picked from the phone / computer fills the box, and the preview above the buttons refreshes
-document.addEventListener('change', async e => {
-  const f = e.target; if (!f || f.id !== 'stmtFile' || !f.files || !f.files[0]) return;
-  const file = f.files[0], form = f.closest('form'), box = form && form.elements.csvText; if (!box) return;
-  if (file.size > 3 * 1024 * 1024) { toast(t('This file is too large for a statement (max 3 MB). Export a shorter date range.'), 'bad'); f.value = ''; return; }
-  try { box.value = await file.text(); box.dispatchEvent(new Event('input', { bubbles: true })); } catch (err) { toast(t('Could not read this file'), 'bad'); }
-});
-A.stmtconfirm = el => {
-  const tx = Store.get(el.dataset.id);
-  if (!tx) return;
-  const resOptsList = activeRes().map(r => ({ v: r.id, l: `${r.name} (${roomName(r.roomId)}) · Due: ${inr(resDue(r.id))}` }));
-  formModal({
-    title: `Confirm Statement Credit · ${inr(tx.amount)}`,
-    submit: 'Confirm Payment',
-    note: t('Link this statement credit to a resident. The payment will be credited to their ledger and outstanding bills.'),
-    fields: [
-      { name: 'resId', label: 'Allocate to resident', type: 'select', options: resOptsList, value: tx.resId || (resOptsList[0] || {}).v, required: true },
-      { name: 'amount', label: 'Amount (₹)', type: 'number', value: tx.amount, required: true },
-      { name: 'ref', label: 'UTR / Reference Number', value: tx.ref || '', required: true },
-      { name: 'date', label: 'Payment Date', type: 'date', value: tx.date || today(), required: true },
-      { name: 'note', label: 'Note / Narration', value: tx.narration || '' }
-    ],
-    onSubmit: v => {
-      try {
-        recordPayment({
-          resId: v.resId,
-          amount: +v.amount,
-          mode: 'upi',
-          ref: v.ref,
-          date: v.date,
-          claimId: tx.claimId || null,
-          idempotencyKey: `bank-tx-manual-${tx.id}`,
-          note: `Manual statement reconciliation (${(v.note || '').slice(0, 50)})`
-        });
-        Store.patch(tx.id, { status: 'matched', resId: v.resId, reconciledAt: nowIso() });
-        if (tx.claimId) Store.patch(tx.claimId, { status: 'approved', reconciledAt: nowIso() });
-        toast(t('Payment confirmed & credited ✓'), 'ok');
-        closeModal();
-        render();
-      } catch (err) {
-        return err.message;
-      }
-    }
-  });
 };
 // Record payment. Choosing the resident fills in everything they owe (rent + electricity +
 // other). Two things then sit under the amount, each appearing only when it is relevant:
@@ -2450,6 +2503,10 @@ A.pay = el => {
     })).join('')}</div>` : `<div class="hint">${esc(t('No open bills — amount will be kept as advance credit.'))}</div>`;
   };
   const amountFor = id => { const d = resDue(id); return d > 0 ? d : rentOf(id) || ''; };
+  const waiting = id => {
+    const list = id ? Store.all('claim').filter(c => c.resId === id && c.status === 'pending') : [];
+    return list.length ? `<div class="paywarn">${ico('alert', 'sm')}<div><b>${esc(t('This resident has already sent a UTR'))}</b>${list.map(c => `<span>${inr(c.amount)} · UTR ${esc(c.utr || '—')}</span>`).join('')}<span>${esc(t('If this is the same money, approve it there. Do not add it again.'))}</span><button type="button" class="btn sm" data-act="toclaims">${esc(t('Open UPI claims'))}</button></div></div>` : '';
+  };
   const setCheck = (form, name, on) => { const c = form.elements[name]; if (c) c.checked = !!on; };
   // setField() refuses to overwrite a field the cursor is sitting in, which is right while
   // someone is typing but wrong here: the owner has just clicked a box and is asking for the
@@ -2460,6 +2517,7 @@ A.pay = el => {
     title: 'Record payment', submit: 'Save payment',
     fields: [
       { name: 'res', label: 'Resident', type: 'select', options: opts, value: resId, placeholder: 'Choose resident…', required: true },
+      { type: 'html', html: `<div id="paywarn">${waiting(resId)}</div>` },
       { name: 'amount', label: 'Amount (₹)', type: 'number', value: resId ? amountFor(resId) : '', min: 1, required: true, hint: t('Filled automatically with the total due (rent + electricity + other).') },
       { name: 'adv', label: 'This is an advance for more than one month', type: 'checkbox', hidden: true, full: true },
       { name: 'months', label: 'How many months is it for?', type: 'number', min: 1, max: 24, value: '', hidden: true, hint: t('Any discount is worked out from the amount you entered.') },
@@ -2472,6 +2530,7 @@ A.pay = el => {
     ],
     onChange: (v, form, ch) => {
       if (ch === 'res') {
+        $('#paywarn').innerHTML = waiting(v.res);
         setField(form, 'amount', v.res ? amountFor(v.res) : '');
         setCheck(form, 'adv', false); setField(form, 'months', '');
         $('#paybk').innerHTML = v.res ? breakdown(v.res) + (resDue(v.res) > 0 ? `<button type="button" class="btn sm wa" style="margin-top:8px" data-act="sendbill" data-res="${v.res}">${ico('wa', 'sm')} ${esc(t('Send bill instead'))}</button>` : '') : '';
@@ -2521,6 +2580,12 @@ A.pay = el => {
     },
     onSubmit: v => {
       if (v.date > today()) return t('The date cannot be in the future');
+      // the same UTR must not count twice: by hand here and again from the resident's claim
+      const u = v.mode !== 'cash' ? utrKey(v.ref) : '';
+      if (u.length >= 10) {
+        if (Store.all('pay').some(p => !p.reversed && !p._del && utrKey(p.ref) === u)) return t('This UTR is already recorded as a payment');
+        if (Store.all('claim').some(c => c.status === 'pending' && utrKey(c.utr) === u)) return t('The resident has already sent this UTR. Approve it from UPI claims.');
+      }
       const isAdv = v.adv && v.amount > rentOf(v.res);
       if (isAdv && !(v.months >= 1)) return 'How many months is this payment for?';
       const pen = penaltyDue(v.res);
@@ -2538,15 +2603,17 @@ A.pay = el => {
     },
   });
 };
+A.toclaims = () => { closeModal(); ui.tab.pay = 'claims'; go('payments'); render(); };
 A.payqr = el => {
   const form = el.closest('form'); const r = resById(form && form.elements.res && form.elements.res.value);
   if (!r) return toast(t('Choose the resident first'), 'bad');
   const amt = parseFloat(form.elements.amount && form.elements.amount.value) || 0;
   if (!(amt > 0)) return toast(t('Enter the amount first'), 'bad');
   const bk = payBuckets(r), pay = S().pay || {};
-  const list = bk.length > 1 ? bk.filter(b => b.upi).map(b => ({ label: t(b.label), upi: b.upi, amt: b.total })) : [{ label: '', upi: (bk[0] || {}).upi || pay.upiId, amt }];
+  const two = new Set(bk.map(b => b.upi)).size > 1;
+  const list = two ? bk.filter(b => b.upi).map(b => ({ label: t(b.label), upi: b.upi, amt: b.total })) : [{ label: '', upi: (bk[0] || {}).upi || pay.upiId, amt }];
   if (!list.length || !list[0].upi) return toast(t('No UPI ID is set. Add it in Settings → Payments.'), 'bad');
-  const note = `${r.name.split(' ')[0]} Rm ${roomName(r.roomId)} ${fmtYM(ymOf(today()))}`;
+  const note = `${r.name.split(' ')[0]} Rm ${roomNo(r.roomId)} ${fmtYM(ymOf(today()))}`;
   $('.qrpop') && $('.qrpop').remove();
   const d = document.createElement('div'); d.className = 'qrpop';
   d.innerHTML = `<div class="qrpop-s" data-qp="x"></div><div class="qrpop-c" role="dialog" aria-modal="true"><b class="qrpop-t">${esc(t('Scan to pay'))}</b>${list.map(x => `<div class="qrpop-i">${x.label ? `<small>${esc(x.label)}</small>` : ''}<div class="qr">${qrSvg(upiUri(x.amt, note, x.upi), 6)}</div><div class="qrpop-a">${inr(x.amt)}</div><div class="qrpop-u">${esc(pay.payee || hostelName())} · ${esc(x.upi)}</div></div>`).join('')}<p class="hint" style="text-align:center">${esc(r.name)} · ${esc(t('Room'))} ${esc(roomName(r.roomId))}</p><button type="button" class="btn block" data-qp="x">${esc(t('Close'))}</button></div>`;
@@ -2577,8 +2644,8 @@ async function payCardBlob(r, amount, note) {
 }
 async function sendBillWithQr(r, m) {
   const p = S().pay || {}; if (!(payBuckets(r)[0] || {}).upi && !p.upiId || !(m.total > 0)) return false;
-  if (payBuckets(r).length > 1) return false;   // rent and electricity go to different UPI IDs: the message carries two separate pay links
-  let blob; try { blob = await payCardBlob(r, m.total, `${r.name.split(' ')[0]} ${roomName(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim()); } catch (e) { return false; }
+  if (new Set(payBuckets(r).map(b => b.upi)).size > 1) return false;   // two UPI IDs: one picture cannot carry both, the message has the pay page link
+  let blob; try { blob = await payCardBlob(r, m.total, `${r.name.split(' ')[0]} ${roomNo(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim()); } catch (e) { return false; }
   if (!blob) return false;
   // WhatsApp's chat link (wa.me) can only carry text, so a picture never went with it. On a phone the share sheet can: the card goes as
   // an image with the bill text as its caption, and the owner taps the resident's chat. (The text names the resident, so a wrong tap is easy to see.)
@@ -2686,7 +2753,38 @@ A.payreverse = el => {
   });
 };
 A.sendrcpt = el => { const p = Store.get(el.dataset.id); waOpen(resById(p.resId).phone, receiptMessage(p), 'Send receipt'); };
-A.exportpay = () => download(`payments-${today()}.csv`, csv([['Date', 'Receipt', 'Resident', 'Room', 'Amount', 'Mode', 'Reference', 'Status', 'Reversal Reason'], ...Store.all('pay').sort(by('date')).map(p => [p.date, p.no, (resById(p.resId) || {}).name, roomName(p.roomId), p.amount, p.mode, p.ref, p.reversed ? 'Reversed' : 'Active', p.reversalReason || ''])]), 'text/csv');
+// Export asks for the period first, in a bottom panel, and says how many payments the file will hold.
+let expPer = { k: 'this_month', from: '', to: '' };
+const expList = () => {
+  const all = Store.all('pay').slice().sort(by('date'));
+  if (expPer.k === 'all') return all;
+  const range = repRange(expPer.k, expPer.from, expPer.to);
+  return all.filter(p => repIn(p.date, range));
+};
+function exportSheet() {
+  const opts = [...repPresets().map(p => ({ k: p.k, l: p.k === 'this_fy' ? 'This financial year' : p.k === 'last_fy' ? 'Last financial year' : p.l })), { k: 'all', l: 'All payments' }];
+  const range = repRange(expPer.k, expPer.from, expPer.to), list = expList(), live = list.filter(p => !p.reversed);
+  const span = expPer.k === 'all' ? t('All payments') : `${repDmy(range.from)} – ${repDmy(range.to)}`;
+  sheet(t('Export payments'), `<p class="hint" style="margin:0 0 10px">${esc(t('Which period do you want?'))}</p>
+    <div class="exp-grid">${opts.map(o => `<button type="button" class="exp-opt ${expPer.k === o.k ? 'on' : ''}" aria-pressed="${expPer.k === o.k}" data-act="expper" data-k="${o.k}">${esc(t(o.l))}</button>`).join('')}</div>
+    ${expPer.k === 'custom' ? `<div class="exp-dates"><label class="f">${esc(t('From'))}<input type="date" id="expFrom" value="${range.from}" max="${today()}"></label><label class="f">${esc(t('To'))}<input type="date" id="expTo" value="${range.to}" max="${today()}"></label></div>` : ''}
+    <div class="exp-sum"><span>${esc(span)}</span><b>${esc(t('{n} payments', { n: list.length }))} · ${inr(sum(live, p => p.amount))}</b></div>`,
+    { foot: `<button class="btn primary block" data-act="expgo" ${list.length ? '' : 'disabled'}>${ico('download', 'sm')} ${esc(t('Download CSV'))}</button>` });
+}
+A.exportpay = () => exportSheet();
+A.expper = el => { expPer = { ...expPer, k: el.dataset.k }; exportSheet(); };
+document.addEventListener('change', e => {
+  const i = e.target; if (!i || (i.id !== 'expFrom' && i.id !== 'expTo')) return;
+  expPer = { ...expPer, [i.id === 'expFrom' ? 'from' : 'to']: i.value };
+  exportSheet();
+});
+A.expgo = () => {
+  const list = expList(); if (!list.length) return toast(t('No payments in this period'), 'bad');
+  const range = repRange(expPer.k, expPer.from, expPer.to), name = expPer.k === 'all' ? `payments-all-${today()}` : `payments-${range.from}-to-${range.to}`;
+  download(`${name}.csv`, csv([['Date', 'Receipt', 'Resident', 'Room', 'Amount', 'Mode', 'Reference', 'Status', 'Reversal Reason'], ...list.map(p => [p.date, p.no, (resById(p.resId) || {}).name, roomName(p.roomId), p.amount, p.mode, p.ref, p.reversed ? 'Reversed' : 'Active', p.reversalReason || ''])]), 'text/csv');
+  closeModal(true);
+  toast(t('{n} payments', { n: list.length }), 'ok');
+};
 
 /* ===================================================================== electricity */
 // What a reading was billed for (older readings may only hold their shares, or nothing yet)
@@ -2714,7 +2812,7 @@ PAGES.electricity = {
       const abnormal = m.units > 10000 || m.curr > 999999 || !roomById(m.roomId), rv = m.status === 'review';
       const tag = m.opening ? badge(m.meterReplaced ? 'Replaced' : 'Opening', 'mute') : rv ? badge(m.isReplacement ? 'New meter claim' : 'Check reading', 'warn') : abnormal ? badge('Abnormal', 'bad') : badge('Billed', 'ok');
       return prow({
-        act: 'meterview', attrs: `data-id="${m.id}"`, lead: `<span class="prow-ic tn3 prow-no">${esc(roomName(m.roomId))}</span>`, t: `${esc(t('Room'))} ${esc(roomName(m.roomId))}${!roomById(m.roomId) ? ` · ${esc(t('Orphaned'))}` : ''}`,
+        act: 'meterview', attrs: `data-id="${m.id}"`, lead: `<span class="prow-ic tn3 prow-no">${esc(roomNo(m.roomId))}</span>`, t: `${blocksOn() ? '' : esc(t('Room')) + ' '}${esc(roomName(m.roomId))}${!roomById(m.roomId) ? ` · ${esc(t('Orphaned'))}` : ''}`,
         s: esc(`${num(m.prev)} → ${num(m.curr)} · ${num(m.units)} ${t('units')} · ${fmtShort(m.date)}`),
         tags: `${tag}${rv ? pillb(m.isReplacement ? 'Approve' : 'Bill it', 'meterok', `data-id="${m.id}"`, 'ok') : ''}`,
         amt: m.opening || rv ? '' : inr(meterBilled(m)), mc: abnormal ? 'bad-t' : ''
@@ -2727,7 +2825,7 @@ PAGES.electricity = {
       ${pending.length ? (() => {
         // every room is a button that opens its own reading form; a long list folds to 12 with a "show all"
         const all = ui.flt.elmore === '1', cap = 12, shown = all ? pending : pending.slice(0, cap);
-        return `<div class="el-pend"><div class="el-ph"><b>${esc(t('Still to read'))}</b><span class="el-cnt">${pending.length}</span>${pending.length > cap ? `<button type="button" class="el-more" data-act="setflt" data-k="elmore" data-v="${all ? '' : '1'}">${esc(all ? t('Show less') : t('Show all'))}</button>` : ''}</div>
+        return `<div class="el-pend"><div class="el-ph"><b>${esc(t('Still to read'))}</b><span class="el-cnt">${pending.length}</span>${pending.length > cap ? `<button type="button" class="el-more" data-act="setflt" data-k="elmore" data-v="${all ? '' : '1'}">${esc(all ? t('Show less') : t('Show all'))}</button>` : ''}<button type="button" class="el-go" data-act="readings" aria-label="${esc(t('Enter readings'))}">${ico('chev', 'sm')}</button></div>
           <div class="el-chips">${shown.map(r => `<button type="button" class="el-chip" data-act="readroom" data-id="${esc(r.id)}" aria-label="${esc(`${t('Room')} ${roomName(r.id)}`)}">${esc(roomName(r.id))}</button>`).join('')}${!all && pending.length > cap ? `<button type="button" class="el-chip more" data-act="setflt" data-k="elmore" data-v="1">+${pending.length - cap}</button>` : ''}</div></div>`;
       })() : ''}
       ${review.length ? `<div class="group-t">${esc(t('Waiting for your approval'))} · ${review.length}</div><div class="group">${review.map(rowOf).join('')}</div>` : ''}
@@ -2792,7 +2890,7 @@ A.readroom = el => {
   const room = roomById(el.dataset.id); if (!room) return toast('Room not found', 'bad');
   const last = lastMeter(room.id);
   formModal({
-    title: `${t('Room')} ${room.no} · ${t('Meter reading')}`, submit: 'Save reading',
+    title: `${t('Room')} ${roomName(room.id)} · ${t('Meter reading')}`, submit: 'Save reading',
     fields: [
       { name: 'date', label: 'Reading date', type: 'date', value: today(), required: true },
       { name: 'curr', label: 'Meter reading now', type: 'number', min: 0, max: 999999, step: 0.1, required: true, placeholder: last ? `> ${num(last.curr)}` : t('Current reading'), hint: meterHintText(room.id), hintShow: true },
@@ -2804,18 +2902,18 @@ A.readroom = el => {
     preview: v => { const p = roomBillPreview(room.id, v.curr, v.date); return p && !v.currReset ? t('{u} units · bills {t}', { u: num(p.units), t: inr(p.total) }) : ''; },
     onSubmit: v => {
       if (v.curr === '' || v.curr == null || isNaN(v.curr)) return t('Enter the meter reading');
-      if (pendingMeter(room.id)) return t('Room {r}: a reading is already waiting for your approval (Approvals). Approve or reject it first.', { r: room.no });
+      if (pendingMeter(room.id)) return t('Room {r}: a reading is already waiting for your approval (Approvals). Approve or reject it first.', { r: roomName(room.id) });
       const mp = meterReadingProblem(room.id, v.curr, { reset: v.currReset, oldFinal: v.currOldFinal });
       if (mp) return mp;
       if (v.date > today()) return t('The date cannot be in the future');
-      if (last && v.date < last.date) return t('Room {r}: the date cannot be earlier than the last reading ({d})', { r: room.no, d: fmtShort(last.date) });
+      if (last && v.date < last.date) return t('Room {r}: the date cannot be earlier than the last reading ({d})', { r: roomName(room.id), d: fmtShort(last.date) });
       let m = null;
       try { if (!meterResetNow(room.id, v, 'curr', v.date)) m = addReading({ roomId: room.id, curr: +v.curr, date: v.date }); } catch (e) { return e.message; }
       const touched = new Set(m && m.status === 'billed' ? m.shares.map(s => s.resId) : []);
       closeModal(); render();
       const next = rooms().find(r => r.id !== room.id && bedsOf(r).some(b => b.status === 'occ') && !meters().some(x => x.roomId === r.id && !x.opening && ymOf(x.date) === ymOf(today())));
       const q = v.send ? [...touched].map(id => resById(id)).filter(r => r && resDue(r.id) > 0).map(r => ({ phone: r.phone, text: billMessage(r).text, label: `${r.name} · ${inr(resDue(r.id))}` })) : [];
-      toast(t('Room {r} saved', { r: room.no }), 'ok', next && !q.length ? { label: t('Next: {r}', { r: next.no }), run: () => A.readroom({ dataset: { id: next.id } }) } : undefined);
+      toast(t('Room {r} saved', { r: roomName(room.id) }), 'ok', next && !q.length ? { label: t('Next: {r}', { r: roomName(next.id) }), run: () => A.readroom({ dataset: { id: next.id } }) } : undefined);
       if (q.length === 1) waOpen(q[0].phone, q[0].text, 'Send bill'); else if (q.length > 1) openBulkMail('bill', { only: touched });
       return false;
     },
@@ -2823,9 +2921,10 @@ A.readroom = el => {
 };
 // One screen for all rooms: type the meter numbers, bills + WhatsApp queue are created in one go.
 A.readings = () => {
-  const list = rooms().filter(r => bedsOf(r).some(b => b.status === 'occ'));
-  if (!list.length) return toast('No occupied rooms', 'bad');
-  const fields = list.map(r => { const l = lastMeter(r.id); return { name: 'm_' + r.id, errLabel: t('Room') + ' ' + r.no, label: `${r.no} · ${t('last')} ${l ? num(l.curr) : '—'}`, type: 'number', step: 0.1, min: l ? l.curr : 0, max: 999999, placeholder: t('Current reading') }; });
+  if (!rooms().some(r => bedsOf(r).some(b => b.status === 'occ'))) return toast('No occupied rooms', 'bad');
+  const list = unreadRooms();
+  if (!list.length) return toast(t('All rooms are read for this month'), 'ok');
+  const fields = list.map(r => { const l = lastMeter(r.id); return { name: 'm_' + r.id, errLabel: t('Room') + ' ' + roomName(r.id), label: `${roomName(r.id)} · ${t('last')} ${l ? num(l.curr) : '—'}`, type: 'number', step: 0.1, min: l ? l.curr : 0, max: 999999, placeholder: t('Current reading') }; });
   formModal({
     title: 'Meter readings', submit: 'Create bills', wide: true,
     note: t('Leave a room empty to skip it. Free units ({f}) are deducted before charging ₹{r}/unit.', { f: S().elec.freeUnits, r: S().elec.rate }),
@@ -2836,7 +2935,7 @@ A.readings = () => {
         const c = v['m_' + r.id];
         if (!isNaN(c)) {
           const l = lastMeter(r.id), units = c - (l ? l.curr : 0), on = v.date || today();
-          if (units > 2000) highWarn.push(`${r.no} (${num(units)}u)`);
+          if (units > 2000) highWarn.push(`${roomName(r.id)} (${num(units)}u)`);
           if (units >= 0) {
             n++;
             // the same sharing the saved bill will use: who lived there between the two readings, and the free units for those days
@@ -2855,9 +2954,9 @@ A.readings = () => {
       for (const r of list) {
         const c = v['m_' + r.id]; if (isNaN(c)) continue;
         const l = lastMeter(r.id);
-        if (pendingMeter(r.id)) return t('Room {r}: a reading is already waiting for your approval (Approvals). Approve or reject it first.', { r: r.no });
-        if (l && c < l.curr) return t('Room {r}: reading cannot be less than previous ({p})', { r: r.no, p: num(l.curr) });
-        if (l && v.date < l.date) return t('Room {r}: the date cannot be earlier than the last reading ({d})', { r: r.no, d: fmtShort(l.date) });
+        if (pendingMeter(r.id)) return t('Room {r}: a reading is already waiting for your approval (Approvals). Approve or reject it first.', { r: roomName(r.id) });
+        if (l && c < l.curr) return t('Room {r}: reading cannot be less than previous ({p})', { r: roomName(r.id), p: num(l.curr) });
+        if (l && v.date < l.date) return t('Room {r}: the date cannot be earlier than the last reading ({d})', { r: roomName(r.id), d: fmtShort(l.date) });
         if (v.date > today()) return t('The date cannot be in the future');
       }
       for (const r of list) { const c = v['m_' + r.id]; if (isNaN(c)) continue; const m = addReading({ roomId: r.id, curr: c, date: v.date }); n++; if (m.status === 'billed') m.shares.forEach(s => touched.add(s.resId)); }
@@ -3507,42 +3606,30 @@ function mbModel() {
   c.pending = rows.filter(r => r.st === 'ready' || r.st === 'failed' || r.st === 'wait').length;
   return { plan, rows, c, reading: rows.filter(r => r.st === 'wait' && r.why === 'reading'), create: billsToCreate() };
 }
-const MB_PILL = { sent: ['ok', 'Sent'], ready: ['info', 'Ready'], failed: ['bad', 'Failed'], wait: ['warn', 'Waiting'], none: ['mute', 'No e-mail'], bad: ['bad', 'Invalid e-mail'] };
-function mbRow(r) {
-  const x = r.x, room = roomName(x.r.roomId), email = String(x.r.email || '').trim();
-  let sub = '', act = '';
-  if (r.st === 'sent') sub = `${t('Sent')} ${r.time} · ${email}`;
-  else if (r.st === 'ready') sub = email;
-  else if (r.st === 'failed') sub = t('Failed: {w}', { w: r.why });
-  else if (r.st === 'none') { sub = r.appNote ? t('No e-mail · app notice sent') : t('No e-mail saved'); act = `<button type="button" class="mb-act" data-act="mbfix" data-id="${x.r.id}">${esc(t('Add e-mail'))}</button>`; }
-  else if (r.st === 'bad') { sub = t('Invalid: {e}', { e: email }); act = `<button type="button" class="mb-act" data-act="mbfix" data-id="${x.r.id}">${esc(t('Fix'))}</button>`; }
-  else if (r.why === 'reading') { sub = t('Meter reading missing'); act = `<button type="button" class="mb-act" data-act="mbread" data-room="${x.r.roomId}">${esc(t('Add reading'))}</button>`; }
-  else if (r.why === 'bill') sub = t('Bill not created yet');
-  else if (r.why === 'rent') { sub = t('Rent amount not set'); act = `<button type="button" class="mb-act" data-act="mbfix" data-id="${x.r.id}">${esc(t('Open'))}</button>`; }
-  else sub = r.reason || t('Incomplete');
-  const [tone, lab] = MB_PILL[r.st];
-  return `<div class="mb-r"><span class="mb-av">${esc(initials(x.r.name))}</span><div class="mb-b"><b>${esc(x.r.name)}<small> · ${esc(t('Room'))} ${esc(room)}</small></b><span class="mb-s">${esc(sub)}</span></div><div class="mb-e"><span class="mb-p ${tone}">${esc(t(lab))}</span>${x.due > 0 ? `<b>${inr(x.due)}</b>` : ''}${act}</div></div>`;
+// Rooms of this month that still have no meter reading
+function unreadRooms() {
+  if (!orgEnabled('electricity')) return [];
+  const read = new Set(meters().filter(m => !m.opening && ymOf(m.date) === ymOf(today())).map(m => m.roomId));
+  return rooms().filter(r => bedsOf(r).some(b => b.status === 'occ') && !read.has(r.id));
 }
-function paintMb() {
-  const root = $('#mbRoot'), foot = $('#mbFoot'); if (!root) return;
-  const m = mbModel(), f = ui.mbf || 'all', c = m.c;
-  const shown = m.rows.filter(r => f === 'all' || (f === 'sent' && r.st === 'sent') || (f === 'pending' && (r.st === 'ready' || r.st === 'failed' || r.st === 'wait')) || (f === 'fix' && (r.st === 'none' || r.st === 'bad' || r.st === 'failed')));
-  const chip = (k, lab, n) => `<button type="button" class="mb-chip ${f === k ? 'on' : ''}" data-act="mbf" data-f="${k}">${esc(t(lab))}<i>${n}</i></button>`;
-  const pct = c.all ? Math.round(c.sent / c.all * 100) : 0, cr = m.create;
+// This month's bills, inside Dues: a sentence saying what is left, and two small buttons to do it.
+function billTasks() {
+  const m = mbModel(), cr = m.create, of = (...st) => m.rows.filter(r => st.includes(r.st));
+  const ready = of('ready', 'failed'), fix = of('none', 'bad'), unread = unreadRooms();
+  if (!unread.length && !ready.length && !cr.count) return '';
+  const text = [unread.length ? t('Meter reading missing in {n} rooms', { n: unread.length }) : '', cr.count ? t('{n} bills not created', { n: cr.count }) : '', ready.length ? (ready.length === 1 ? t('1 bill to send') : t('{n} bills to send', { n: ready.length })) : '', fix.length ? t('{n} residents have no e-mail', { n: fix.length }) : ''].filter(Boolean).join(' · ');
   const confirm = ui.mbConfirm && cr.count ? `<div class="mb-conf"><b>${esc(cr.count === 1 ? t('Create 1 bill?') : t('Create {n} bills?', { n: cr.count }))}</b><span>${esc([cr.rent ? t('Rent {n}', { n: cr.rent }) : '', cr.mess ? t('Mess {n}', { n: cr.mess }) : '', cr.charges ? t('Extra charges {n}', { n: cr.charges }) : ''].filter(Boolean).join(' · '))} · ${esc(cr.people.length === 1 ? t('1 resident') : t('{n} residents', { n: cr.people.length }))}</span>
     <em>${esc(cr.people.slice(0, 6).map(p => p.name.split(' ')[0] + ' ' + p.roomNo).join(', '))}${cr.people.length > 6 ? ' +' + (cr.people.length - 6) : ''}</em>
     <div class="mb-ca"><button type="button" class="btn primary" data-act="mbcreatego">${esc(t('Create'))}</button><button type="button" class="btn" data-act="mbcancel">${esc(t('Cancel'))}</button></div></div>` : '';
-  root.innerHTML = `<div class="mb-sum"><div class="mb-t ok"><b>${c.sent}</b><span>${esc(t('Sent'))}</span></div><div class="mb-t info"><b>${c.ready}</b><span>${esc(t('Ready'))}</span></div><div class="mb-t warn"><b>${c.wait}</b><span>${esc(t('Waiting'))}</span></div></div>
-    <div class="mb-bar"><i style="width:${pct}%"></i></div>${confirm}
-    <div class="mb-chips">${chip('all', 'All', c.all)}${chip('sent', 'Sent', c.sent)}${chip('pending', 'Pending', c.pending)}${chip('fix', 'Needs fixing', c.fix)}</div>
-    <div class="mb-list">${shown.map(mbRow).join('') || `<div class="mb-empty">${esc(t('Nothing here'))}</div>`}</div>`;
-  const sendN = c.ready;
-  foot.innerHTML = `${sendN ? `<button class="btn primary block bm-go" data-act="mbsend">${ico('mail', 'sm')} ${esc(t('Send {n} e-mails', { n: sendN }))}</button>` : ''}
-    <div class="mb-fa">${cr.count && !ui.mbConfirm ? `<button class="btn block" data-act="mbcreate">${esc(cr.count === 1 ? t('Create 1 missing bill') : t('Create {n} missing bills', { n: cr.count }))}</button>` : ''}${m.reading.length ? `<button class="btn block" data-act="mbelec">${ico('bolt', 'sm')} ${esc(t('Update readings ({n})', { n: m.reading.length }))}</button>` : ''}</div>
-    ${WaGw.on() ? `<button class="btn block ghost" data-act="sendautowa" data-ym="${ymOf(today())}">${ico('wa', 'sm')} ${esc(t('Send on WhatsApp (automatic)'))}</button>` : ''}${!sendN && !cr.count && !m.reading.length ? `<button class="btn block" data-act="close">${esc(t('Close'))}</button>` : ''}`;
+  const reading = unread.length ? `<button type="button" class="btn sm" data-act="mbelec">${ico('bolt', 'sm')} ${esc(t('Add reading ({n})', { n: unread.length }))}</button>` : '';
+  const send = cr.count ? `<button type="button" class="btn sm primary" data-act="mbcreate">${esc(t('Create bills ({n})', { n: cr.count }))}</button>`
+    : ready.length ? `<button type="button" class="btn sm primary" data-act="mbsend">${ico('mail', 'sm')} ${esc(t('Send e-mail ({n})', { n: ready.length }))}</button>` : '';
+  return `<div class="mb-todo"><b>${esc(t('Bills of {m}', { m: fmtYM(ymOf(today())) }))}</b><span>${esc(text)}</span>${confirm || `<div class="mb-two">${reading}${send}</div>`}
+    ${WaGw.on() && ready.length ? `<button type="button" class="btn sm block ghost" data-act="sendautowa" data-ym="${ymOf(today())}">${ico('wa', 'sm')} ${esc(t('Send on WhatsApp (automatic)'))}</button>` : ''}</div>`;
 }
-A.monthlybatch = () => { ui.mbf = 'all'; ui.mbConfirm = false; sheet(`${t('Monthly billing')} · ${fmtYM(ymOf(today()))}`, '<div id="mbRoot"></div>', { foot: '<div id="mbFoot" class="mb-foot"></div>' }); paintMb(); };
-A.mbf = el => { ui.mbf = el.dataset.f; paintMb(); };
+const paintMb = () => render();
+// every "Monthly billing" button in the app lands on its own tab in Payments
+A.monthlybatch = () => { ui.mbConfirm = false; closeModal(); ui.tab.pay = 'dues'; go('payments'); };
 A.mbcreate = () => { ui.mbConfirm = true; paintMb(); };
 A.mbcancel = () => { ui.mbConfirm = false; paintMb(); };
 // nothing is created until the owner has seen what will be created
@@ -3555,17 +3642,11 @@ A.mbsend = async el => {
   el.disabled = true; el.innerHTML = `<span class="spin sm"></span> ${esc(t('Sending...'))}`;
   let r; try { r = await sendBulkMail('bill'); } catch (e) { r = { sent: 0, failed: 1, reason: e.message }; }
   if (r.sent) toast(r.demo ? t('{n} sent (demo: nothing is really e-mailed)', { n: r.sent }) : t('{n} e-mails sent', { n: r.sent }), 'ok');
-  if (r.failed) toast(r.reason === 'not_configured' ? t('E-mail is not set up on the server yet') : t('{n} failed - see Needs fixing', { n: r.failed }), 'bad');
+  if (r.failed) toast(r.reason === 'not_configured' ? t('E-mail is not set up on the server yet') : t('{n} e-mails could not be sent', { n: r.failed }), 'bad');
   paintMb(); render();
 };
-// meter readings that are missing: straight to the room, or to the Electricity page with the list
-A.mbread = el => { closeModal(); A.readroom({ dataset: { id: el.dataset.room } }); };
-A.mbelec = () => {
-  const rows = mbModel().reading, names = rows.slice(0, 4).map(r => `${t('Room')} ${roomName(r.x.r.roomId)}`);
-  closeModal(); go('electricity');
-  toast(t('Readings needed: {r}', { r: [...new Set(names)].join(', ') + (rows.length > 4 ? ' +' + (rows.length - 4) : '') }), 'warn');
-};
-A.mbfix = el => { closeModal(); go(`residents/${el.dataset.id}`); };
+// meter readings that are missing: to the Electricity page
+A.mbelec = () => { closeModal(); go('electricity'); };
 
 A.sendautowa = el => {
   const ym = (el && el.dataset && el.dataset.ym) || ymOf(today());

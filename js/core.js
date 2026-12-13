@@ -792,7 +792,9 @@ if (typeof document !== 'undefined' && document.addEventListener) document.addEv
     if (!shareSheet(blob, fileNameFor(a.getAttribute('download'), blob.type))) window.open(url, '_blank', 'noopener');
   } catch (err) { toast(t('Could not open the file. Please try again.'), 'bad'); }
 });
-const csv = rows => rows.map(r => r.map(c => { const s = String(c ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n');
+// a typed name like =HYPERLINK(...) must open in Excel as plain text, never run as a formula
+const csvSafe = c => { const s = String(c ?? ''); return typeof c === 'string' && /^(?:[=@\t\r]|[+-](?![\d\s.,₹]*$))/.test(s) ? `'${s}` : s; };
+const csv = rows => rows.map(r => r.map(c => { const s = csvSafe(c); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n');
 
 /* ================= view builders ================= */
 const badge = (s, k = '') => `<span class="badge ${k}">${esc(t(s))}</span>`;

@@ -32,6 +32,23 @@ function qrPng(text, cell = 6, margin = 4) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
+// Shown where a payment QR was, once that part is sent: a plain tick, so nobody pays it a second time.
+function donePng(size = 246) {
+  const raw = Buffer.alloc((size + 1) * size, 255), c = size / 2;
+  const near = (x, y, x1, y1, x2, y2) => { const dx = x2 - x1, dy = y2 - y1, t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy))); return Math.hypot(x - x1 - t * dx, y - y1 - t * dy); };
+  for (let y = 0; y < size; y++) {
+    raw[y * (size + 1)] = 0;
+    for (let x = 0; x < size; x++) {
+      const ring = Math.abs(Math.hypot(x - c, y - c) - size * 0.4) < 4;
+      const tick = Math.min(near(x, y, size * 0.3, size * 0.52, size * 0.44, size * 0.66), near(x, y, size * 0.44, size * 0.66, size * 0.72, size * 0.36)) < 9;
+      if (ring || tick) raw[y * (size + 1) + 1 + x] = 90;
+    }
+  }
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(size, 0); head.writeUInt32BE(size, 4); head[8] = 8; head[9] = 0;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 /* ------------------------------------------------------------------ the words
  * d: { name, pg, amount, link, reason, admitted, requestNo } — link is the payment link (fee) or the
  * PG's registration link (rejected). */
@@ -85,4 +102,4 @@ function build(kind, d, inlineQr) {
   };
 }
 
-module.exports = { build, words, qrPng };
+module.exports = { build, words, qrPng, donePng };

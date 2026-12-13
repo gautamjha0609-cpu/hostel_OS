@@ -30,6 +30,7 @@ PAGES['r-home'] = {
     const r = meRes(); if (!r) return noRecord();
     setTimeout(resumeUpiAwait, 600);
     const due = resDue(r.id), open = openInv(r.id), p = S().pay;
+    const toPay = round2(sum(payBuckets(r), b => b.total));   // what is sent and being checked is not asked again
     const pending = Store.all('claim').filter(c => c.resId === r.id && c.status === 'pending');
     const next = meals().find(m => nowMinutes() < minutes(m.time));
     const { feeNotices, generalNotices } = typeof residentNoticeBoard === 'function' ? residentNoticeBoard(r.id) : { feeNotices: [], generalNotices: [] };
@@ -37,7 +38,8 @@ PAGES['r-home'] = {
     const agr = typeof getActiveAgreement === 'function' ? getActiveAgreement(r.id) : null;
     const tab = curTab('rht', 'bills');
     const paidTill = r.paidTill && r.paidTill >= today() ? `<div class="note ok">${ico('check', 'sm')} ${esc(t('Your rent is paid till {d}', { d: fmtDate(r.paidTill) }))}</div>` : '';
-    const payRow = `${pending.length ? `<div class="note">${ico('clock', 'sm')} ${esc(t('{a} payment waiting for owner to verify', { a: inr(sum(pending, c => c.amount)) }))}</div>` : ''}${due ? `<div class="rh-pay"><button class="btn primary" data-act="rcfpay">${ico('rupee', 'sm')} <span>${esc(t('Pay with UPI'))}</span></button><button class="btn" data-act="rqr">${ico('qr', 'sm')} <span>QR</span></button><button class="btn" data-act="rclaim">${ico('check', 'sm')} <span>${esc(t('I have paid'))}</span></button></div>` : ''}`;
+    const advance = r.credit > 0 ? `<div class="note ok">${ico('check', 'sm')} ${esc(t('Advance {a}: it comes off your next bill', { a: inr(r.credit) }))}</div>` : '';
+    const payRow = `${advance}${pending.length ? `<div class="note">${ico('clock', 'sm')} ${esc(t('{a} payment waiting for owner to verify', { a: inr(sum(pending, c => c.amount)) }))}</div>` : ''}${toPay ? `<div class="rh-pay"><button class="btn primary" data-act="rcfpay">${ico('rupee', 'sm')} <span>${esc(t('Pay with UPI'))}</span></button><button class="btn" data-act="rqr">${ico('qr', 'sm')} <span>QR</span></button><button class="btn" data-act="rclaim">${ico('check', 'sm')} <span>${esc(t('I have paid'))}</span></button></div>` : ''}`;
     const openCmp = Store.all('cmp').filter(c => c.resId === r.id && c.status !== 'resolved').length;
     const quick = `<button type="button" class="rh-help" data-act="go" data-to="r-help"><span class="ic ok">${ico('chat')}</span><span class="rh-hb"><b>${esc(t('Help & notices'))}</b><small>${esc(openCmp ? t('{n} open complaints', { n: openCmp }) : t('Complaints, messages to the owner, notices'))}</small></span>${ico('chev', 'chev')}</button>`;
     const todayParts = orgEnabled('mess') && next ? `<div class="card"><h3>${ico('utensils', 'sm')} ${esc(mealName(next.k))} · ${fmtTime(next.time)}<span class="sp"></span><a class="sm" href="/r-meals">${esc(t('All meals'))}</a></h3>${mealRow(r, today(), next)}</div>` : '' + orgEnabled('housekeeping') && task ? group('Room cleaning', li({ icon: 'broom', ic: task.status === 'done' ? 'ok' : 'info', t: task.date === today() ? t('Today') : fmtDate(task.date), d: `${task.schedName || ''}${task.time ? ' · ' + fmtTime(task.time) : ''} · ${t(HK_STAT[task.status][0])}`, act: 'go', attrs: 'data-to="r-clean"' })) : '';
@@ -46,7 +48,7 @@ PAGES['r-home'] = {
       ${homeHero({
         name: r.name.split(' ')[0], sub: `${esc(hostelName())}<br>${esc(t('Room'))} ${esc(roomName(r.roomId))}-${esc(r.bed)}`,
         cards: [
-          { l: due ? 'Amount due' : 'All paid', icon: 'wallet', v: inr(due), tone: due ? 'bad' : 'ok', act: 'rdue', s: esc(due ? t('{n} open bills', { n: open.length }) : t('Nothing to pay')) + ` · ${esc(t('Tap for details'))}` },
+          { l: toPay ? 'Amount due' : due ? 'Being checked' : 'All paid', icon: 'wallet', v: inr(toPay), tone: toPay ? 'bad' : 'ok', act: 'rdue', s: esc(toPay ? t('{n} open bills', { n: open.length }) : due ? t('Sent. The owner is checking it.') : t('Nothing to pay')) + ` · ${esc(t('Tap for details'))}` },
           { l: 'Next meal', icon: 'utensils', v: next ? esc(mealName(next.k)) : '-', tone: '', s: esc(next ? fmtTime(next.time) : t('No more meals today')), to: 'r-meals' },
         ],
         strip: [
@@ -62,7 +64,7 @@ PAGES['r-home'] = {
       ${todayBlock}
       ${seg('rht', [['bills', 'Bills', open.length], ['room', 'My room'], ['notices', 'Notices', generalNotices.length]], 'bills')}
       ${tab === 'bills' ? `
-      ${(() => { const cl = Store.all('claim').filter(c => c.resId === r.id && (c.status !== 'approved' || (c.ts || '') > addDays(today(), -7))).sort(by('ts', -1)).slice(0, 4); return cl.length ? group('My payment confirmations', cl.map(c => li({ icon: c.status === 'approved' ? 'check' : c.status === 'rejected' ? 'alert' : 'clock', ic: c.status === 'approved' ? 'ok' : c.status === 'rejected' ? 'bad' : 'warn', t: `${inr(c.amount)} · UTR ${c.utr}`, d: c.status === 'rejected' ? `${t('Not verified')}: ${c.reason || ''}` : c.status === 'approved' ? t('Confirmed by the owner · receipt in Transaction history') : t('Waiting for the owner to check the UTR and screenshot'), end: badge(c.status === 'approved' ? 'Confirmed' : c.status === 'rejected' ? 'Rejected' : 'Waiting', c.status === 'approved' ? 'ok' : c.status === 'rejected' ? 'bad' : 'warn'), chev: false })).join('')) : ''; })()}
+      ${(() => { const cl = Store.all('claim').filter(c => c.resId === r.id && (c.status !== 'approved' || (c.ts || '') > addDays(today(), -7))).sort(by('ts', -1)).slice(0, 4); return cl.length ? group('My payment confirmations', cl.map(c => li({ icon: c.status === 'approved' ? 'check' : c.status === 'rejected' ? 'alert' : 'clock', ic: c.status === 'approved' ? 'ok' : c.status === 'rejected' ? 'bad' : 'warn', t: `${inr(c.received || c.amount)} · UTR ${c.utr}`, d: c.status === 'rejected' ? `${t('Not verified')}: ${c.reason || ''}` : c.status === 'approved' ? t('Confirmed by the owner · receipt in Transaction history') : t('Waiting for the owner to check the UTR'), end: badge(c.status === 'approved' ? 'Confirmed' : c.status === 'rejected' ? 'Rejected' : 'Waiting', c.status === 'approved' ? 'ok' : c.status === 'rejected' ? 'bad' : 'warn'), chev: false })).join('')) : ''; })()}
       ${feeNotices.some(fn => fn.balance > 0) ? group('Fees & Billing Notices', feeNotices.filter(fn => fn.balance > 0).map(fn => li({ icon: fn.status === 'paid' ? 'check' : (fn.status === 'overdue' ? 'alert' : 'rupee'), ic: fn.status === 'paid' ? 'ok' : (fn.status === 'overdue' ? 'bad' : 'warn'), t: `${fn.isCurrent ? '⭐ ' : ''}${fn.title}`, d: `${fn.body} · ${fmtDate(fn.date)}`, end: fn.balance > 0 ? `<b class="${fn.status === 'overdue' ? 'bad-t' : ''}">${inr(fn.balance)}</b>` : badge('Paid', 'ok'), act: 'rviewinv', attrs: `data-id="${fn.invId || fn.id || ''}"` })).join('')) : (open.length ? group('Bill details', open.map(i => li({ icon: i.type === 'electricity' ? 'bolt' : i.type === 'laundry' ? 'shirt' : 'rupee', ic: invStat(i) === 'overdue' ? 'bad' : 'info', t: i.title, d: `${t('due')} ${fmtShort(i.due)}`, end: `<b>${inr(invBal(i))}</b>`, act: 'rviewinv', attrs: `data-id="${i.id}"` })).join('')) : '')}
       ${group('Transaction history', Store.all('pay').filter(x => x.resId === r.id).sort(by('date', -1)).slice(0, 4).map(x => li({ icon: 'check', ic: 'ok', t: inr(x.amount), d: `${fmtDate(x.date)} · ${x.mode.toUpperCase()}`, act: 'receipt', attrs: `data-id="${x.id}"` })).join(''))}` : tab === 'room' ? `
       ${orgEnabled('electricity') ? (() => {
@@ -132,15 +134,16 @@ A.rqr = el => {
   const r = meRes(), due0 = resDue(r.id);
   if (!(due0 > 0)) return toast(t('No dues to pay'), 'ok');
   const buckets = payBuckets(r);
-  if (!buckets.length || !buckets.every(b => b.upi)) return toast(t('The owner has not added a UPI ID yet. Please pay the owner directly.'), 'bad');
+  if (!buckets.length) return toast(t('Payment sent. Waiting for the owner to check it.'), 'ok');
+  if ( !buckets.every(b => b.upi)) return toast(t('The owner has not added a UPI ID yet. Please pay the owner directly.'), 'bad');
   const kind = el && el.dataset && el.dataset.kind;
-  // Rent and electricity go to different UPI IDs: pick which one to pay first, each has its own QR and its own proof.
+  // Rent and electricity are two payments: pick one, in any order; each has its own QR and its own UTR.
   if (buckets.length > 1 && !kind) {
     return sheet(t('What do you want to pay?'), `<div class="group">${buckets.map(b => li({ icon: b.kind === 'elec' ? 'bolt' : 'rupee', ic: b.kind === 'elec' ? 'warn' : 'info', t: t(b.label), d: b.invs.map(i => i.title).join(', '), end: `<b>${inr(b.total)}</b>`, act: 'rqr', attrs: `data-kind="${b.kind}"` })).join('')}</div>
-      <p class="hint" style="margin-top:10px">${esc(t('Rent and electricity are paid to different UPI IDs. Each one is confirmed separately.'))}</p>`);
+      <p class="hint" style="margin-top:10px">${esc(t('Rent and electricity are two separate payments. Pay either one, in any order.'))}</p>`);
   }
   const bk = buckets.find(b => b.kind === kind) || buckets[0], due = bk.total, upiId = bk.upi;
-  const note = `${r.name.split(' ')[0]} Rm ${roomName(r.roomId)} ${fmtYM(ymOf(today()))}`, uri = upiUri(due, note, upiId);
+  const note = `${r.name.split(' ')[0]} Rm ${roomNo(r.roomId)} ${fmtYM(ymOf(today()))}`, uri = upiUri(due, note, upiId);
   const hId = Store.hostelId || (Store.hostel() || {}).id;
   const payUrl = `${location.origin}/pay.html?hostel_id=${hId}&res_id=${r.id}&am=${due}`;
   const open = openInv(r.id);
@@ -148,10 +151,10 @@ A.rqr = el => {
     <p style="text-align:center;margin:10px 0 2px"><b style="font-size:24px">${inr(due)}</b><br><span class="muted">${esc(S().pay.payee || hostelName())} · ${esc(upiId)}</span></p>
     ${bk.invs.length ? `<div class="group" style="margin-top:10px">${bk.invs.map(i => li({ icon: i.type === 'electricity' ? 'bolt' : 'rupee', ic: 'tn0', t: i.title, end: `<b>${inr(invBal(i))}</b>`, chev: false })).join('')}</div>` : ''}
     <div class="row" style="margin-top:14px;gap:8px;flex-wrap:wrap;justify-content:center">${/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ? `<a class="btn primary" data-act="rupiopen" href="${esc(uri)}">${ico('rupee', 'sm')} ${esc(t('Open my UPI app'))}</a>` : `<p class="hint" style="width:100%;text-align:center;margin:0">${esc(t('On a computer, scan the QR with your phone\'s UPI app.'))}</p>`}${orgEnabled('cashfree') ? `<a class="btn" href="${esc(payUrl)}" target="_blank" rel="noopener">${esc(t('Online pay page'))}</a>` : ''}</div>
-    <p class="hint" style="text-align:center;margin-top:10px">${esc(t('The amount and the UPI ID of the owner are already filled in. After paying, come back here and add the UTR and a screenshot - both are needed so the owner can confirm.'))}</p>`,
+    <p class="hint" style="text-align:center;margin-top:10px">${esc(t('Enter this amount in your UPI app. After paying, come back here and add the UTR.'))}</p>`,
     { foot: `<button class="btn primary block" data-act="rclaim" data-kind="${bk.kind}">${esc(t('I have paid'))}</button>` });
 };
-// Came back from the UPI app: bring up the proof form (UTR + screenshot) straight away
+// Came back from the UPI app: bring up the UTR form straight away
 let upiAwait = null;
 A.rupiopen = el => { const k = el && el.closest && el.closest('.modal') && el.closest('.modal').querySelector('[data-act="rclaim"]'); upiAwait = { at: Date.now(), amount: resDue((meRes() || {}).id), kind: k && k.dataset.kind }; try { LS.set('hostelos.upiwait', JSON.stringify(upiAwait)); } catch (e) { /* ignore */ } };
 // the page was unloaded while the UPI app was open: ask once on return
@@ -343,8 +346,8 @@ A.rviewinv = el => {
 
 // Official Cashfree UPI Checkout flow for resident
 A.rcfpay = async () => {
-  const r = meRes(), due = resDue(r.id);
-  if (!due || due <= 0) return toast(t('No dues to pay'), 'ok');
+  const r = meRes(), due = round2(sum(payBuckets(r), b => b.total));   // never charge again for what is already sent
+  if (!due || due <= 0) return toast(t(resDue(r.id) > 0 ? 'Payment sent. Waiting for the owner to check it.' : 'No dues to pay'), 'ok');
   const h = Store.hostel();
   if (!h || !h.id) return toast(t('Hostel information missing'), 'bad');
   // No online gateway (demo, or the owner has not set one up): the direct UPI link and QR with the exact amount are the way to pay
@@ -381,33 +384,40 @@ A.rcfpay = async () => {
     toast('Failed to reach payment gateway: ' + err.message, 'bad');
   }
 };
+function nextPartSheet(done, next) {
+  sheet(t('One more payment'), `<div class="group">${li({ icon: 'check', ic: 'ok', t: t(done.label), d: t('Sent. The owner is checking it.'), chev: false })}${li({ icon: next.kind === 'elec' ? 'bolt' : 'rupee', ic: 'warn', t: t(next.label), d: next.invs.map(i => i.title).join(', '), end: `<b>${inr(next.total)}</b>`, chev: false })}</div>
+    <p class="hint" style="margin-top:10px">${esc(t('It is a separate payment and needs its own UTR.'))}</p>`,
+    { foot: `<button class="btn primary block" data-act="rqr" data-kind="${next.kind}">${esc(t(next.label))} · ${inr(next.total)}</button>` });
+}
 // Resident reports a UPI payment; owner verifies with one tap in Approvals.
 A.rclaim = (el, ev, amount, kind0) => {
   const r = meRes();
   const kind = (el && el.dataset && el.dataset.kind) || kind0 || '';
-  const bk = payBuckets(r).find(b => b.kind === kind);
-  if (bk && !amount) amount = bk.total;
+  const left = payBuckets(r), bk = left.find(b => b.kind === kind) || (!kind && left.length === 1 ? left[0] : undefined);
+  if (kind && !bk && resDue(r.id) > 0) return toast(t('Payment sent. Waiting for the owner to check it.'), 'ok');
+  // the amount was typed in the UPI app, so only the UTR is asked; if both parts are open, also which one was paid
+  const which = !bk && left.length > 1;
   formModal({
     title: 'I have paid', submit: 'Send to owner',
-    note: t('Both are needed: the 12-digit UPI reference (UTR) from your UPI app, and a screenshot of the successful payment. The owner checks them and you get a receipt.'),
-    fields: [{ name: 'amount', label: 'Amount paid (₹)', type: 'number', min: 1, max: 10000000, value: amount || resDue(r.id) || '', required: true }, { name: 'utr', label: 'UTR / transaction ID', inputmode: 'text', autocapitalize: 'characters', required: true, pattern: /^[A-Za-z0-9_-]{6,35}$/ }, { name: 'date', label: 'Paid on', type: 'date', value: today(), required: true }, { name: 'proof', label: 'Payment screenshot', type: 'file', accept: 'image/*', required: true }],
+    note: t('Enter the 12-digit UPI reference (UTR) from your UPI app. The owner checks it and you get a receipt.'),
+    fields: [...(which ? [{ name: 'kind', label: 'What did you pay?', type: 'select', options: left.map(b => ({ v: b.kind, l: `${t(b.kind === 'elec' ? 'Electricity' : 'Rent')} · ${inr(b.total)}` })), value: left[0].kind, required: true }] : []), { name: 'utr', label: 'UTR / transaction ID', inputmode: 'text', autocapitalize: 'characters', required: true, pattern: /^[A-Za-z0-9_-]{6,35}$/ }],
     onSubmit: v => {
-      if (!(+v.amount >= 1) || +v.amount > 10000000) return t('Enter the amount you paid (₹1 to ₹1,00,00,000)');
-      if (v.date > today()) return t('The date cannot be in the future');
-      if (v.date < addDays(today(), -60)) return t('This payment is more than 60 days old. Please ask the owner to record it.');
+      const part = which ? left.find(b => b.kind === v.kind) : bk, amt = part ? part.total : resDue(r.id);
+      if (!(amt > 0)) return t('No payment is pending');
       const utrStr = String(v.utr || '').trim().replace(/\s+/g, '').toUpperCase();
       const refInfo = classifyPaymentRef(utrStr);
       if (!refInfo.valid) return refInfo.reason;
       if (Store.all('claim').some(c => String(c.utr || '').toUpperCase() === utrStr && c.status !== 'rejected') || Store.all('pay').some(p => String(p.ref || '').toUpperCase() === utrStr && !p.reversed)) return 'This UTR was already submitted';
-      const saveIt = proofUrl => {
-        Store.put('claim', { resId: r.id, roomId: r.roomId, payKind: bk && bk.kind !== 'all' ? bk.kind : '', upi: bk ? bk.upi : '', amount: v.amount, utr: utrStr, refType: refInfo.type, date: v.date, status: 'pending', proofUrl: proofUrl || null, ts: nowIso() });
-        notify({ to: 'admin', title: t('UPI payment to verify'), body: `${r.name} · ${inr(v.amount)} (${refInfo.label})${bk && bk.kind === 'elec' ? ' · ' + t('Electricity') : bk && bk.kind === 'rent' ? ' · ' + t('Rent') : ''}`, link: 'inbox' });
+      const saveIt = () => {
+        Store.put('claim', { resId: r.id, roomId: r.roomId, payKind: part ? part.kind : '', upi: part ? part.upi : '', amount: amt, utr: utrStr, refType: refInfo.type, date: today(), status: 'pending', ts: nowIso() });
+        notify({ to: 'admin', title: t('UPI payment to verify'), body: `${r.name} · ${inr(amt)} (${refInfo.label})${part && part.kind === 'elec' ? ' · ' + t('Electricity') : part && part.kind === 'rent' ? ' · ' + t('Rent') : ''}`, link: 'inbox' });
         toast('Sent. You will get a receipt once verified.');
         closeModal(); render();
+        // rent and electricity are two payments: once one is sent, ask for the other with its own UTR
+        const rest = payBuckets(r).filter(b => part && b.kind !== part.kind && b.total > 0);
+        if (rest.length) setTimeout(() => nextPartSheet(part, rest[0]), 80);
       };
-      if (!(v.proof && v.proof[0])) return t('Add the payment screenshot');
-      // the screenshot is shrunk before it is stored, so a month of payments never fills the storage
-      compressImage(v.proof[0], 800, 0.5).then(f => { const reader = new FileReader(); reader.onload = ev => saveIt(ev.target.result); reader.readAsDataURL(f); });
+      saveIt();
       return false;
     },
   });

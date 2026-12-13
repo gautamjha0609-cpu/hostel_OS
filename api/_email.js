@@ -69,6 +69,28 @@ function billTable(list, total) {
     <tr><td style="font-family:${FONT};font-size:15px;font-weight:800;padding:13px 16px;color:${INK}">Total</td><td align="right" style="font-family:${FONT};font-size:17px;font-weight:800;padding:13px 16px;color:${BRAND};white-space:nowrap">${esc(inr(total))}</td></tr>
   </table></td></tr>`;
 }
+// Rent and electricity on two UPI IDs: one mail, a QR for each, and one button for the pay page.
+const PART_NAME = { rent: 'Rent', elec: 'Electricity' };
+function twoQr(links) {
+  const parts = ['rent', 'elec'].map(kind => {
+    const x = links.find(l => l && l.kind === kind); if (!x) return null;
+    let u; try { u = new URL(String(x.url)); } catch (e) { return null; }
+    const hostel = u.searchParams.get('hostel_id'), resId = u.searchParams.get('res_id'), upi = u.searchParams.get('pa');
+    if (!hostel || !resId || !upi) return null;
+    return { kind, amount: +x.amount || 0, url: x.url, upi, qr: `${appUrl()}/api/public?sub=payqr&hostel_id=${encodeURIComponent(hostel)}&res_id=${encodeURIComponent(resId)}&kind=${kind}` };
+  }).filter(Boolean);
+  if (parts.length !== 2 || parts[0].upi === parts[1].upi) return '';   // one account: the bill and one button say it all
+  const card = (x, i) => `<tr><td style="padding:0 32px 14px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid ${LINE};border-radius:14px;background:#fafcfa">
+    <tr><td align="center" style="padding:16px 16px 4px;font-family:${FONT};font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:${MUTED}">${i + 1}. ${PART_NAME[x.kind]} QR</td></tr>
+    <tr><td align="center" style="font-family:${FONT};font-size:24px;font-weight:800;color:${BRAND}">${esc(inr(x.amount))}</td></tr>
+    <tr><td align="center" style="padding:10px 16px 6px"><img src="${esc(x.qr)}" width="200" alt="${PART_NAME[x.kind]} UPI QR code" style="display:block;width:200px;max-width:100%;height:auto;margin:0 auto"></td></tr>
+    <tr><td align="center" style="padding:0 16px 16px;font-family:${FONT};font-size:13px;color:#475569">${esc(x.upi)}</td></tr></table></td></tr>`;
+  return p(`Rent and electricity are <b>two separate payments</b>. Pay either one first, and send each its own UTR.`)
+    + parts.map(card).join('')
+    + button('Pay now with UPI', parts[0].url)
+    + `<tr><td align="center" style="padding:0 32px 18px;font-family:${FONT};font-size:12.5px;line-height:1.6;color:${MUTED}">The button opens a page that shows only what is still to be paid, with Pay Now and the box for your UTR.</td></tr>`;
+}
+
 // The notice / bill / reminder / agreement mail. Same arguments the app has always passed (+ optional kind, items).
 function brandMail(a = {}) {
   const hostel = a.hostelName || 'Hostel', amt = +a.amountDue || 0;
@@ -76,9 +98,10 @@ function brandMail(a = {}) {
   const kind = a.kind === 'reminder' || a.kind === 'bill' ? a.kind : (amt > 0 ? 'bill' : 'notice');
   const st = kind === 'reminder' ? ['Still pending', overdue ? 'Some of it is overdue. Please pay at the earliest to avoid a late fee.' : 'Please pay at the earliest to avoid a late fee.', overdue ? 'bad' : 'warn']
     : ['Amount due', overdue ? 'Includes an overdue bill. Please pay at the earliest.' : 'Please pay by the due date.', overdue ? 'warn' : 'info'];
-  const payButtons = Array.isArray(a.payLinks) && a.payLinks.length > 1
-    ? a.payLinks.slice(0, 4).map(x => button(`${String(x.label || 'Pay').slice(0, 40)} \u00b7 ${inr(+x.amount || 0)}`, x.url)).join('')
-    : a.payLink ? button('Pay now with UPI', a.payLink) : '';
+  const qrPair = Array.isArray(a.payLinks) && a.payLinks.length > 1 ? twoQr(a.payLinks) : '';
+  // one button, always: the page behind it shows rent and electricity apart, and only what is still unpaid
+  const payLink = (Array.isArray(a.payLinks) && a.payLinks[0] && a.payLinks[0].url) || a.payLink;
+  const payButtons = qrPair || (payLink ? button('Pay now with UPI', payLink) : '');
   const body = [
     p(`<b style="color:${INK};font-size:17px">Hello ${esc(a.recipientName || 'Resident')},</b>`),
     a.intro || kind === 'notice' ? p(esc(a.intro || `Here are your latest notice and stay details for ${hostel}.`).replace(/\n/g, '<br>')) : '',

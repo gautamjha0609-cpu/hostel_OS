@@ -13,6 +13,28 @@ const crypto = require('crypto');
 const { URL_, HttpError, sb, rest, uuid, limit, clientIp, readJson, readBodyWithRaw, SITE_RESERVED, cleanPhone, isValidEmail, docSlots } = require('./_lib.js');
 
 const Onb = require('./_onboarding.js');
+const { qrPng, donePng } = require('./_pvmail.js');
+
+// What a resident still has to pay, part by part: open bills minus what is already sent (UTR) and waiting for the
+// owner. Read fresh every time, so an old mail link never shows a payment that is already sent. An entry sent
+// without a part (older app) covers rent first. Same rule as payBuckets in js/domain.js.
+const PARTS = [['rent', 'Rent'], ['elec', 'Electricity']];
+async function partsDue(hostelId, resId) {
+  const who = `?hostel_id=eq.${encodeURIComponent(hostelId)}&res_id=eq.${encodeURIComponent(resId)}&deleted=eq.false&select=id,data`;
+  const [invs, claims] = await Promise.all([rest('docs', `${who}&kind=eq.inv`), rest('docs', `${who}&kind=eq.claim&data->>status=eq.pending`)]);
+  const money = n => Math.round(n * 100) / 100;
+  const open = (invs || []).map(x => ({ elec: x.data?.type === 'electricity', title: String(x.data?.title || 'Bill').slice(0, 80), amount: money(Math.max(0, (Number(x.data?.amount) || 0) - (Number(x.data?.paid) || 0) - (Number(x.data?.waived) || 0))) })).filter(x => x.amount > 0);
+  let loose = (claims || []).filter(c => !['rent', 'elec'].includes(c.data?.payKind)).reduce((n, c) => n + (Number(c.data?.amount) || 0), 0);
+  const parts = PARTS.map(([kind, label]) => {
+    const items = open.filter(x => x.elec === (kind === 'elec')).map(x => ({ title: x.title, amount: x.amount }));
+    const billed = money(items.reduce((n, x) => n + x.amount, 0));
+    const own = (claims || []).filter(c => c.data?.payKind === kind).reduce((n, c) => n + (Number(c.data?.amount) || 0), 0);
+    const share = Math.min(Math.max(0, billed - own), loose); loose -= share;
+    const waiting = money(own + share);
+    return { kind, label, items, billed, waiting, amount: money(Math.max(0, billed - waiting)) };
+  });
+  return { parts, hasBills: (invs || []).length > 0 };
+}
 const { cleanForm, normRef, checkStoredFile } = require('./_verification.js');
 const istNow = () => new Date(Date.now() + 5.5 * 3600e3);
 const str = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
@@ -407,9 +429,11 @@ const Razorpay = require('./_razorpay.js');
 function upiForRoom(settings, room, kind) {
   const p = (settings && settings.pay) || {};
   if (!p.multi) return p.upiId || '';
-  const own = (room && p.roomUpi && p.roomUpi[room.id]) || {}, fl = room && room.floor;
-  if (kind === 'elec') return own.elec || (fl && p.floorElecUpi && p.floorElecUpi[fl]) || p.elecUpi || p.upiId || '';
-  return own.rent || (fl && p.floorUpi && p.floorUpi[fl]) || p.upiId || '';
+  const own = (room && p.roomUpi && p.roomUpi[room.id]) || {};
+  // a floor's UPI ID is kept per block ("block|floor"); older settings have the floor name alone
+  const floorVal = map => { if (!map || !room) return ''; const fl = room.floor || ''; return map[`${room.block || ''}|${fl}`] || map[fl || '|'] || ''; };
+  if (kind === 'elec') return own.elec || floorVal(p.floorElecUpi) || p.elecUpi || p.upiId || '';
+  return own.rent || floorVal(p.floorUpi) || p.upiId || '';
 }
 function hostelUpis(settings) {
   const p = (settings && settings.pay) || {};
@@ -440,7 +464,7 @@ async function pay_info(req, res) {
 
   const targetHostelId = hostelId || (invoice && invoice.hostel_id) || (order && order.hostel_id);
   if (targetHostelId) {
-    const hostels = await rest('hostels', `?id=eq.${encodeURIComponent(targetHostelId)}&select=id,org_id,name,phone,settings`).catch(() => []);
+    const hostels = await rest('hostels', `?id=eq.${encodeURIComponent(targetHostelId)}&select=id,org_id,name,phone,settings,blocks`).catch(() => []);
     if (hostels && hostels[0]) hostel = hostels[0];
   }
 
@@ -456,7 +480,10 @@ async function pay_info(req, res) {
   const roomId = resident && resident.data && resident.data.roomId;
   if (roomId && targetHostelId && hostel && hostel.settings && hostel.settings.pay && hostel.settings.pay.multi) {
     const rd = await rest('docs', `?hostel_id=eq.${encodeURIComponent(targetHostelId)}&kind=eq.room&id=eq.${encodeURIComponent(roomId)}&deleted=eq.false&select=id,data`).catch(() => []);
-    if (rd && rd[0]) room = { id: rd[0].id, floor: (rd[0].data || {}).floor || '' };
+    if (rd && rd[0]) {
+      const block = (rd[0].data || {}).block || '';   // a block that was deleted counts as no block, as in the app
+      room = { id: rd[0].id, floor: (rd[0].data || {}).floor || '', block: (hostel.blocks || []).some(x => x.k === block) ? block : '' };
+    }
   }
   const payKind = invoice && invoice.data && invoice.data.type === 'electricity' ? 'elec' : 'rent';
   // Look up PG owner's verified settlement account
@@ -464,6 +491,15 @@ async function pay_info(req, res) {
   if (hostel && hostel.org_id) {
     const accs = await rest('owner_payment_accounts', `?org_id=eq.${encodeURIComponent(hostel.org_id)}&select=*`).catch(() => []);
     if (accs && accs[0]) ownerAccount = accs[0];
+  }
+
+  // Rent and electricity are two payments. The page gets only what is still to be paid, and what is being checked.
+  let parts = [], waiting = [], settled = false;
+  if (resident && targetHostelId) {
+    const due = await partsDue(targetHostelId, targetResId);
+    parts = due.parts.filter(p => p.amount > 0).map(p => ({ ...p, upi: upiForRoom(hostel?.settings, room, p.kind), sent: false }));
+    waiting = due.parts.filter(p => p.waiting > 0).map(p => ({ kind: p.kind, label: p.label, amount: p.waiting }));
+    settled = !parts.length && (due.hasBills || waiting.length > 0);
   }
 
   const totalAmount = invoice ? Number(invoice.data?.amount || 0) : Number(order?.order_amount || 0);
@@ -490,6 +526,9 @@ async function pay_info(req, res) {
 
   return res.status(200).json({
     ok: true,
+    parts,
+    waiting,
+    settled,
     hostel: {
       id: hostel?.id || null,
       name: hostel?.name || 'Hostel / PG Property',
@@ -1385,17 +1424,11 @@ async function submit_claim(req, res) {
   const hostelId = uuid(b.hostel_id, 'hostel');
   const resId = String(b.res_id || '').trim().slice(0, 80);
   const utr = String(b.utr || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 30).toUpperCase();
-  const amount = Math.round(Number(b.amount) || 0);
+  let amount = Math.round((Number(b.amount) || 0) * 100) / 100;
   if (!utr || utr.length < 6) throw new HttpError(400, 'Enter a valid bank UTR / Reference number');
   if (amount <= 0 || amount > 10000000) throw new HttpError(400, 'Invalid payment amount');
   if (!resId) throw new HttpError(400, 'This link is not linked to a resident. Please ask the owner for a new link.');
-  // The screenshot is optional. It is a small JPEG the page already shrank; anything else is refused.
-  let proofUrl = null;
-  if (b.proof != null && b.proof !== '') {
-    const p = String(b.proof);
-    if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p) || p.length > 350000) throw new HttpError(400, 'The screenshot could not be accepted. Please choose a normal photo.');
-    proofUrl = p;
-  }
+  // Only the UTR is kept. A screenshot sent by an old page is ignored: it would only fill the database with pictures.
 
   // Verify hostel exists and is active
   const [h] = await rest('hostels', `?id=eq.${hostelId}&select=id,name,status`);
@@ -1407,28 +1440,76 @@ async function submit_claim(req, res) {
   const roomId = resDoc.data.roomId || null, resName = resDoc.data.name || 'Resident';
 
   // No duplicates: the same UTR is only taken once in a hostel (a rejected one may be sent again)
-  const existing = await rest('docs', `?hostel_id=eq.${hostelId}&kind=eq.claim&deleted=eq.false&data->>utr=eq.${encodeURIComponent(utr)}&data->>status=neq.rejected&select=id`);
-  if (existing && existing.length > 0) {
-    return res.status(200).json({ ok: true, duplicate: true, message: 'This UTR was already submitted and is waiting for the owner to verify it.' });
+  const again = message => res.status(200).json({ ok: true, duplicate: true, message });
+  const usedUtr = 'This UTR was already submitted and is waiting for the owner to verify it.';
+  const prior = await rest('docs', `?hostel_id=eq.${hostelId}&kind=eq.claim&deleted=eq.false&data->>utr=eq.${encodeURIComponent(utr)}&select=id,data`);
+  if ((prior || []).some(c => c.data?.status !== 'rejected')) return again(usedUtr);
+  const paid = await rest('docs', `?hostel_id=eq.${hostelId}&kind=eq.pay&deleted=eq.false&data->>ref=eq.${encodeURIComponent(utr)}&select=id,data`);
+  if ((paid || []).some(p => !p.data?.reversed)) return again('This UTR is already recorded as a payment.');
+
+  // the part must still be unpaid: a second UTR for money already sent is not taken
+  const payKind = b.kind === 'elec' || b.kind === 'rent' ? b.kind : '';
+  const due = (await partsDue(hostelId, resId)).parts, part = due.find(p => p.kind === payKind);
+  if (payKind ? part.amount <= 0 && part.waiting > 0 : due.every(p => p.amount <= 0) && due.some(p => p.waiting > 0)) {
+    return again(`${part ? part.label : 'This payment'} is already sent and is waiting for the owner to verify it.`);
   }
+  if (part && part.amount > 0) amount = Math.min(amount, part.amount);
 
   const at = new Date().toISOString(), date = istNow().toISOString().slice(0, 10);
-  const id = 'claim-' + crypto.randomBytes(6).toString('hex');
+  // the id comes from the UTR, so two taps at the same moment cannot store it twice (the table's key refuses the second)
+  const id = 'claim-' + crypto.createHash('sha256').update(`${hostelId}|${utr}|${(prior || []).length}`).digest('hex').slice(0, 16);
   const refType = utr.length === 12 && /^\d+$/.test(utr) ? 'bank_rrn' : 'upi_txn_id';
-  const data = { resId, roomId, amount, utr, refType, date, status: 'pending', ts: at, source: 'pay_portal', ...(proofUrl ? { proofUrl } : {}) };
+  const data = { resId, roomId, amount, utr, refType, date, status: 'pending', ts: at, source: 'pay_portal', ...(payKind ? { payKind } : {}) };
 
-  await insertWithNotice(h.id, { id, kind: 'claim', data, day: date, res_id: resId, room_id: roomId }, {
+  const notice = {
     title: 'UPI Payment to Verify',
-    body: `${resName} · ₹${amount.toLocaleString('en-IN')} (UTR: ${utr})${proofUrl ? ' · screenshot attached' : ''}`,
+    body: `${resName} · ${payKind === 'elec' ? 'Electricity · ' : payKind === 'rent' ? 'Rent · ' : ''}₹${amount.toLocaleString('en-IN')} (UTR: ${utr})`,
     link: 'inbox',
     date,
     ts: at
-  });
+  };
+  try { await insertWithNotice(h.id, { id, kind: 'claim', data, day: date, res_id: resId, room_id: roomId }, notice); }
+  catch (e) {
+    const there = await rest('docs', `?hostel_id=eq.${hostelId}&kind=eq.claim&id=eq.${id}&select=id`).catch(() => []);
+    if (there && there.length) return again(usedUtr);
+    throw e;
+  }
 
   return res.status(200).json({ ok: true, id, message: 'Payment claim submitted. The owner will verify and approve your receipt.' });
 }
 
-const routes = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim, onboarding };
+// The QR inside the bill mail, one per account. The UPI ID comes from the hostel's own settings (never from the
+// address, so nobody can print their own QR on our domain), and it carries no amount.
+async function payqr(req, res) {
+  if (req.method !== 'GET') throw new HttpError(405, 'GET only');
+  limit('payqr:' + clientIp(req), 600, 60e3);   // mail providers fetch pictures from a few shared addresses
+  const q = new URL(req.url, 'http://x').searchParams;
+  const hostelId = String(q.get('hostel_id') || ''), resId = String(q.get('res_id') || ''), kind = q.get('kind') === 'elec' ? 'elec' : 'rent';
+  if (!/^[\w-]{1,60}$/.test(hostelId) || !/^[\w.-]{1,80}$/.test(resId)) throw new HttpError(400, 'Bad link');
+  const hostels = await rest('hostels', `?id=eq.${encodeURIComponent(hostelId)}&select=id,name,settings,blocks`).catch(() => []);
+  const hostel = hostels && hostels[0];
+  const doc = async (k, id) => (await rest('docs', `?hostel_id=eq.${encodeURIComponent(hostelId)}&kind=eq.${k}&id=eq.${encodeURIComponent(id)}&deleted=eq.false&select=id,data`).catch(() => []))?.[0];
+  const resident = hostel && await doc('res', resId);
+  if (!resident) throw new HttpError(404, 'Not found');
+  let room = null;
+  const rd = hostel.settings?.pay?.multi && resident.data?.roomId && await doc('room', resident.data.roomId);
+  if (rd) {
+    const block = rd.data?.block || '';
+    room = { id: rd.id, floor: rd.data?.floor || '', block: (hostel.blocks || []).some(x => x.k === block) ? block : '' };
+  }
+  const upi = upiForRoom(hostel.settings, room, kind);
+  if (!upi) throw new HttpError(404, 'No UPI ID');
+  const due = await partsDue(hostelId, resId);
+  if (due.hasBills && !(due.parts.find(p => p.kind === kind).amount > 0)) {   // nothing left: a tick in place of the code
+    res.setHeader('Content-Type', 'image/png');
+    return res.status(200).end(donePng());
+  }
+  const payee = hostel.settings?.pay?.payee || hostel.name || '';
+  res.setHeader('Content-Type', 'image/png');
+  return res.status(200).end(qrPng(`upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(payee)}&cu=INR`, 6, 4));
+}
+
+const routes = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim, onboarding, payqr };
 module.exports = async (req, res) => {
   const sub = (req.query && req.query.sub) || new URL(req.url, 'http://x').searchParams.get('sub') || '';
   res.setHeader('Cache-Control', 'no-store');
@@ -1445,5 +1526,5 @@ module.exports = async (req, res) => {
 
 // Expose internals only for the test runner — never in production.
 if (process.env.NODE_ENV !== 'production') {
-  module.exports._internals = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim, onboarding };
+  module.exports._internals = { visit, join, site, slug, activate, webhook, pay_info, create_payment_order, pay_session, verify_payment, inquiry, submit_claim, onboarding, payqr };
 }

@@ -16,7 +16,7 @@
 // GET /api/admin?cron=sweep   Authorization: Bearer <CRON_SECRET>   the same clean-up, daily (vercel.json)
 
 const crypto = require('crypto');
-const { URL_, KEY, HttpError, sb, rest, uuid, optUuid, caller, limit, clientIp, readJson, cleanPhone, sendViaSmtp, isValidEmail } = require('./_lib.js');
+const { URL_, KEY, HttpError, sb, rest, uuid, optUuid, caller, hostelAccess, limit, clientIp, readJson, cleanPhone, sendViaSmtp, isValidEmail } = require('./_lib.js');
 const Cashfree = require('./_cashfree.js');
 const Mail = require('./_email.js');
 const Pdf = require('./_pdf.js');
@@ -229,10 +229,22 @@ async function superAudit(me, hostelId, resId, msg, meta = {}) {
     await rest('docs', '', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: { hostel_id: hostelId, id, kind: 'log', res_id: resId || null, room_id: null, day: now.toISOString().slice(0, 10), deleted: false, data: { id, kind: 'log', date: now.toISOString().slice(0, 10), ts: now.toISOString(), rule: 'super_admin', msg, actor: { id: me.id, name: 'Super admin', role: 'super' }, meta: { ...meta, resId: resId || null } } } });
   } catch (e) { console.warn('audit not written:', e.message); }
 }
+// The platform admin's login, verification agents and laundry partners are not any hostel's own people: no owner may
+// attach them to a hostel or set their password (their logins reach other hostels' records).
+async function assertNotPlatformLogin(userId) {
+  const none = e => { if (e && e.status === 400) return []; throw e; };   // that part of the database is not installed
+  const [p, agent, partner] = await Promise.all([
+    rest('profiles', `?id=eq.${userId}&select=is_super`),
+    rest('verification_agents', `?user_id=eq.${userId}&select=id`).catch(none),
+    rest('laundry_partners', `?user_id=eq.${userId}&select=id`).catch(none),
+  ]);
+  if ((p && p[0] && p[0].is_super) || (agent && agent.length) || (partner && partner.length)) throw new HttpError(403, 'Not allowed for this user');
+}
 async function assertCanManageUser(me, userId) {
   uuid(userId, 'user');
   if (me.isSuper) return;
   if (userId === me.id) return;
+  await assertNotPlatformLogin(userId);
   const [[p], ms] = await Promise.all([
     rest('profiles', `?id=eq.${userId}&select=is_super`),
     rest('members', `?user_id=eq.${userId}&select=org_id,hostel_id,role`),
@@ -348,6 +360,7 @@ const actions = {
     if (b.role === 'owner' && !me.isSuper) throw new HttpError(403, 'Only super admin can add owners');
     const [p] = await rest('profiles', `?username=eq.${encodeURIComponent(slug(b.username))}&select=id,username`);
     if (!p) throw new HttpError(404, 'No user with that username');
+    if (!me.isSuper) await assertNotPlatformLogin(p.id);
     await addMembership({ user_id: p.id, org_id: b.org_id, hostel_id, role: b.role, ref_id: b.ref_id, perms: b.perms, block: b.block });
     return { user_id: p.id, username: p.username };
   },
@@ -554,6 +567,7 @@ const actions = {
       updated_at: new Date().toISOString()
     };
     if (hostelId) {
+      await hostelAccess(me, hostelId);   // only a hostel this login belongs to
       await rest('docs?on_conflict=hostel_id,id', {
         method: 'POST',
         headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
@@ -1097,6 +1111,7 @@ const actions = {
   async send_resident_email(b, me) {
     let hostel_id = optUuid(b.hostel_id, 'hostel');
     if (!hostel_id && me.members && me.members[0]) hostel_id = me.members[0].hostel_id;
+    if (!hostel_id && !me.isSuper) throw new HttpError(403, 'Choose a hostel first');
     if (hostel_id) {
       const orgId = await resolveHostelOrg(hostel_id, b.org_id);
       await assertAdmin(me, orgId, hostel_id);
@@ -1138,6 +1153,7 @@ const actions = {
   async send_bulk_emails(b, me) {
     let hostel_id = optUuid(b.hostel_id, 'hostel');
     if (!hostel_id && me.members && me.members[0]) hostel_id = me.members[0].hostel_id;
+    if (!hostel_id && !me.isSuper) throw new HttpError(403, 'Choose a hostel first');
     if (hostel_id) { const orgId = await resolveHostelOrg(hostel_id, b.org_id); await assertAdmin(me, orgId, hostel_id); }
     const items = Array.isArray(b.items) ? b.items.slice(0, 30) : [];
     if (!items.length) throw new HttpError(400, 'No recipients');

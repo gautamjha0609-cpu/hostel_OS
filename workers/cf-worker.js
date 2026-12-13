@@ -309,7 +309,8 @@ const worker = {
           applySecurityHeaders(errH);
           resolved = true;
           res.headersSent = true;
-          resolve(new Response(JSON.stringify({ error: err.message || 'Internal Server Error' }), {
+          if (!err.status) console.error('[worker] unhandled:', err.message);   // our own messages go out, internal ones stay in the log
+          resolve(new Response(JSON.stringify({ error: err.status ? err.message : 'Server error' }), {
             status: err.status || 500,
             headers: errH
           }));

@@ -34,8 +34,8 @@
     badLink: 'This payment link is not valid or has expired. Please ask the hostel for a new link.',
     amountToPay: 'Amount to pay', payUpi: 'Pay with UPI app', opensApps: 'Opens GPay, PhonePe, Paytm and more',
     onComputer: 'Open this page on your phone to pay, or scan the QR with your phone\'s UPI app.', noApp: 'No UPI app opened? Scan the QR or copy the UPI ID.',
-    copyAmount: 'Copy amount', utrTitle: 'Your UTR and screenshot', utrSub: 'Enter the UTR from your UPI app and add the screenshot. The owner checks it and sends your receipt.',
-    utrPh: 'UTR / transaction ID', submitUtr: 'Send', addShot: 'Add payment screenshot', changeShot: 'Change screenshot', shotAdded: 'Screenshot added', viewShot: 'View screenshot', removeShot: 'Remove screenshot', backPay: 'Back to payment', alreadyPaidLink: 'Already paid? Enter UTR', badShot: 'Please choose a photo (up to 15 MB)', badUtr: 'Please enter the UTR from your UPI app', badLink: 'This link is not linked to a resident. Ask the owner for a new link.', sending: 'Sending...', sent: 'Sent to the owner', already: 'Already sent', failedSend: 'Could not send. Please try again.', network: 'Network problem. Please try again.', secure: 'Secure payment', noUpi: 'The owner has not added a UPI ID yet.', forWho: 'for'
+    copyAmount: 'Copy amount', typeAmount: 'Enter this amount in your UPI app.', utrTitle: 'Your UTR', utrSub: 'Enter the UTR from your UPI app. The owner checks it and sends your receipt.',
+    utrPh: 'UTR / transaction ID', submitUtr: 'Send', backPay: 'Back to payment', alreadyPaidLink: 'Already paid? Enter UTR', badUtr: 'Please enter the UTR from your UPI app', badLink: 'This link is not linked to a resident. Ask the owner for a new link.', sending: 'Sending...', sent: 'Sent to the owner', already: 'Already sent', failedSend: 'Could not send. Please try again.', network: 'Network problem. Please try again.', secure: 'Secure payment', noUpi: 'The owner has not added a UPI ID yet.', forWho: 'for'
   };
   var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || ((navigator.maxTouchPoints || 0) > 1 && /Macintosh/i.test(navigator.userAgent || ''));
   var placeholder = function (v) { return !v || v === 'Resident' || v === 'Hostel / PG Property'; };
@@ -58,7 +58,7 @@
     orderId: orderIdParam,
     sessionId: null,
     amount: rawAm,
-    step: 'pay', shot: null, utr: '',
+    step: 'pay', utr: '',
     status: 'INITIAL', // 'INITIAL', 'LOADING', 'CHECKOUT', 'POLLING', 'SUCCESS', 'FAILED'
     pollTimer: null,
     pollCount: 0,
@@ -110,6 +110,10 @@
       if (j && j.ok) {
         state.info = j;
         state.amount = j.order ? j.order.amount : (j.invoice?.balance || rawAm);
+        if (j.parts && j.parts.length && !orderIdParam) {
+          // the link's own account says which part it was made for; either can be paid first
+          usePart(j.parts.filter(function (p) { return p.upi === rawPa; })[0] || j.parts[0]);
+        }
         if (j.order && j.order.status === 'SUCCESS') {
           state.status = 'SUCCESS';
           state.paymentResult = j.transaction || {
@@ -128,10 +132,45 @@
           return;
         }
       }
+      state.failed = !(j && j.ok) && !!(hostelIdParam && resIdParam) && !orderIdParam;
     } catch (err) {
       console.warn('Could not load pay info:', err);
+      state.failed = !!(hostelIdParam && resIdParam) && !orderIdParam;
     }
     render();
+  }
+
+  // Rent and electricity are two payments, each to its own UPI ID and with its own UTR.
+  function usePart(p) {
+    state.kind = p.kind; rawPa = p.upi; rawAm = p.amount; state.amount = p.amount;
+    state.step = 'pay'; state.utr = '';
+    state.info.invoice = { title: p.label, total: 0, balance: p.amount };
+  }
+  function partNow() { return ((state.info && state.info.parts) || []).filter(function (p) { return p.kind === state.kind; })[0] || null; }
+  function partsHtml() {
+    var parts = ((state.info && state.info.parts) || []).filter(function (p) { return !p.sent; });
+    if (parts.length < 2) return '';
+    return '<div class="pq-parts">' + parts.map(function (p) {
+      return '<button type="button" class="pq-part' + (p.kind === state.kind ? ' on' : '') + '" data-part="' + p.kind + '"><b>' + esc(p.label) + '</b><span>' + inr(p.amount) + '</span><small>To pay</small></button>';
+    }).join('') + '</div>';
+  }
+  // the bills behind one part: rent with late fees and other charges, or the electricity bill
+  function linesHtml(p) {
+    if (!p || !p.items || !p.items.length) return '';
+    var row = function (t, a) { return '<div><span>' + esc(t) + '</span><b>' + a + '</b></div>'; };
+    return '<div class="pq-lines">' + p.items.map(function (x) { return row(x.title, inr(x.amount)); }).join('') +
+      (p.waiting > 0 ? row('Already sent, being checked', '− ' + inr(p.waiting)) : '') + '</div>';
+  }
+  function checkingHtml() {
+    var w = (state.info && state.info.waiting) || [];
+    return w.map(function (x) { return '<p class="pq-to">' + esc(x.label) + ' ' + inr(x.amount) + ' sent · the owner is checking it</p>'; }).join('');
+  }
+  function bindParts() {
+    var list = document.querySelectorAll('#box [data-part]');
+    for (var i = 0; i < list.length; i++) list[i].onclick = function () {
+      var k = this.getAttribute('data-part');
+      usePart(state.info.parts.filter(function (p) { return p.kind === k; })[0]); render();
+    };
   }
 
   // Authoritatively verifies payment with Cashfree upon customer return
@@ -421,14 +460,35 @@
     var allowedUpis = (info && info.settlement && info.settlement.allowed_upis) || [];
     var upiId = (rawPa && allowedUpis.indexOf(rawPa) >= 0) ? rawPa : (info?.settlement?.upi_id || rawPa || '');
     var payeeName = info?.settlement?.payee_name || rawPn || hostelName;
-    var genericUri = upiId ? ('upi://pay?pa=' + encodeURIComponent(upiId) + '&pn=' + encodeURIComponent(payeeName) + '&am=' + encodeURIComponent(amt.toFixed(2)) + '&cu=INR&tn=' + encodeURIComponent((rawTn || invTitle || 'PG Rent').slice(0, 50))) : '';
+    var genericUri = upiId ? ('upi://pay?pa=' + encodeURIComponent(upiId) + '&pn=' + encodeURIComponent(payeeName) + '&cu=INR') : '';
     var qrSvg = genericUri ? renderQrSvg(genericUri) : '';
 
     var who = [residentName, info?.resident?.room ? 'Room ' + info.resident.room : ''].filter(Boolean).join(' · ');
     var upiOk = !!upiId;
-    // Where the person is: paying (QR + Pay Now), or has paid and is sending the proof (UTR + screenshot).
+    // Where the person is: paying (QR + Pay Now), or has paid and is sending the proof (the UTR).
     // After Pay Now takes them to their UPI app, coming back to this page lands them on the proof step.
-    var flagKey = 'pay-went-' + (resIdParam || '') + '-' + amt;
+    var flagKey = 'pay-went-' + (resIdParam || '') + '-' + (state.kind || '') + amt;
+    var part = partNow();
+    // the bill could not be read: paying from an old link without it could pay the same thing twice
+    if (state.failed) {
+      box.innerHTML = '<div class="pq"><p class="pq-host">' + esc(hostelName) + '</p><div class="pq-done"><b>Could not load your latest bill</b><span>Check your internet and try again.</span></div>' +
+        '<button type="button" class="pq-btn" id="pp-retry">Try again</button></div>';
+      document.getElementById('pp-retry').onclick = function () { location.reload(); };
+      return;
+    }
+    if (state.info && state.info.settled && !orderIdParam) {
+      box.innerHTML = '<div class="pq"><p class="pq-host">' + esc(hostelName) + '</p><div class="pq-done"><b>No payment pending</b><span>There is nothing to pay right now.</span></div>' + checkingHtml() + '</div>';
+      return;
+    }
+    if (part && part.sent) {
+      var other = state.info.parts.filter(function (p) { return !p.sent; })[0];
+      box.innerHTML = '<div class="pq"><p class="pq-host">' + esc(hostelName) + '</p>' + partsHtml() +
+        '<div class="pq-done"><b>' + esc(part.label) + ' payment sent</b><span>The owner is checking it.</span></div>' +
+        (other ? '<button type="button" class="pq-btn" id="pp-next">Pay ' + esc(other.label) + ' · ' + inr(other.amount) + '</button>' : '<p class="pq-to">No payment pending.</p>') + '</div>';
+      var nx = document.getElementById('pp-next'); if (nx) nx.onclick = function () { usePart(other); render(); window.scrollTo(0, 0); };
+      bindParts();
+      return;
+    }
     var wentAt = 0; try { wentAt = +localStorage.getItem(flagKey) || 0; } catch (e) { /* private mode */ }
     if (state.step === 'pay' && wentAt && Date.now() - wentAt < 45 * 60 * 1000 && hostelIdParam) state.step = 'proof';
     var proofStep = state.step === 'proof' && !!hostelIdParam;
@@ -436,34 +496,32 @@
     var proofHtml = hostelIdParam ?
       '<section class="pq-utr"><b>' + esc(T.utrTitle) + '</b><span>' + esc(T.utrSub) + '</span>' +
       '<form id="form-utr"><input type="text" id="inp-utr" inputmode="text" autocomplete="off" placeholder="' + esc(T.utrPh) + '" maxlength="30" value="' + esc(state.utr) + '" required>' +
-      (state.shot
-        ? '<div class="pq-shot"><img src="' + state.shot + '" alt=""><span>' + esc(T.shotAdded) + '</span>' +
-          '<button type="button" class="pq-ib" id="ss-eye" aria-label="' + esc(T.viewShot) + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/></svg></button>' +
-          '<button type="button" class="pq-ib" id="ss-del" aria-label="' + esc(T.removeShot) + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>'
-        : '<label class="pq-file" id="ss-lab"><input type="file" id="inp-ss" accept="image/*"><span id="ss-txt">' + esc(T.addShot) + '</span></label>') +
       '<button type="submit" class="pp-send pq-send" id="btn-sub-utr">' + esc(T.submitUtr) + '</button></form>' +
       '<div id="utr-msg" class="pp-msg"></div></section>' : '';
 
     box.innerHTML = proofStep
-      ? '<div class="pq"><p class="pq-host">' + esc(hostelName) + '</p><h1 class="pq-h">Payment proof</h1><div class="pq-amt">' + inr(amt) + '</div>' + (who ? '<p class="pq-to">' + esc(who) + '</p>' : '') + proofHtml +
+      ? '<div class="pq"><p class="pq-host">' + esc(hostelName) + '</p>' + partsHtml() + '<h1 class="pq-h">' + (part ? esc(part.label) + ' p' : 'P') + 'ayment proof</h1><div class="pq-amt">' + inr(amt) + '</div>' + (who ? '<p class="pq-to">' + esc(who) + '</p>' : '') + linesHtml(part) + proofHtml +
         '<button type="button" class="pq-link" id="pp-back">' + esc(T.backPay) + '</button></div>'
       : '<div class="pq">' +
-        '<p class="pq-host">' + esc(hostelName) + '</p>' +
+        '<p class="pq-host">' + esc(hostelName) + '</p>' + partsHtml() +
         (upiOk && qrSvg ? '<div class="pq-qr"><div class="pq-frame">' + qrSvg + '</div></div>' : '<div class="pp-warn">' + esc(T.noUpi) + '</div>') +
-        '<h1 class="pq-h">Payment</h1>' +
+        (part ? '<h1 class="pq-h">' + esc(part.label) + ' payment</h1>' : '<h1 class="pq-h">Payment</h1>') +
         '<div class="pq-amt">' + inr(amt) + '</div>' +
         (who ? '<p class="pq-to">' + esc(who) + '</p>' : '') +
+        linesHtml(part) + checkingHtml() +
+        (upiOk ? '<p class="pq-to">' + esc(T.typeAmount) + '</p>' : '') +
         (upiOk ? (isMobile ? '<a class="pq-btn" id="pp-open" href="' + esc(genericUri) + '">Pay Now</a>' : '<button type="button" class="pq-btn" id="pp-open">Pay Now</button>') + '<p class="pp-fb" id="pp-fb" hidden></p>' : '') +
         (upiOk ? '<button type="button" class="pq-copy" id="btn-cp-upi">' + esc(upiId) + ' <b>' + esc(T.copyUpi) + '</b></button>' : '') +
         (hostelIdParam ? '<button type="button" class="pq-link" id="pp-paid">' + esc(T.alreadyPaidLink) + '</button>' : '') +
         '</div>';
 
+    bindParts();
     var toStep = function (st) { state.step = st; render(); window.scrollTo(0, 0); };
     var openBtn = document.getElementById('pp-open');
     if (openBtn) openBtn.onclick = function () {
       var fb = document.getElementById('pp-fb'); if (!fb) return;
       if (!isMobile) { fb.textContent = T.onComputer; fb.hidden = false; return; }
-      // remember that this person went to pay: when they come back, the page asks for the UTR and the screenshot
+      // remember that this person went to pay: when they come back, the page asks for the UTR
       try { localStorage.setItem(flagKey, String(Date.now())); } catch (e) { /* private mode */ }
       // if no UPI app took the link, the page is still in front a moment later: say what to do instead
       setTimeout(function () { if (document.visibilityState === 'visible') { fb.textContent = T.noApp; fb.hidden = false; } }, 1800);
@@ -480,40 +538,7 @@
       };
     }
 
-    // the screenshot is shrunk here before it is sent, so it stays small for everybody
-    function shrink(file) {
-      return new Promise(function (resolve, reject) {
-        if (!/^image\//.test(file.type) || file.size > 15 * 1024 * 1024) { reject(new Error(T.badShot)); return; }
-        var img = new Image(), url = URL.createObjectURL(file);
-        img.onload = function () {
-          var s = Math.min(1, 800 / Math.max(img.width, img.height)), c = document.createElement('canvas');
-          c.width = Math.max(1, Math.round(img.width * s)); c.height = Math.max(1, Math.round(img.height * s));
-          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
-          resolve(c.toDataURL('image/jpeg', 0.5));
-        };
-        img.onerror = function () { URL.revokeObjectURL(url); reject(new Error(T.badShot)); };
-        img.src = url;
-      });
-    }
     var inpUtr = document.getElementById('inp-utr'); if (inpUtr) inpUtr.oninput = function () { state.utr = inpUtr.value; };
-    var inpSs = document.getElementById('inp-ss');
-    if (inpSs) inpSs.onchange = function () {
-      var f = inpSs.files && inpSs.files[0], msg = document.getElementById('utr-msg');
-      if (!f) return;
-      shrink(f).then(function (d) { state.shot = d; render(); })
-        .catch(function (e) { if (msg) msg.innerHTML = '<span style="color:#d93025">' + esc(e.message) + '</span>'; inpSs.value = ''; });
-    };
-    var eye = document.getElementById('ss-eye');
-    if (eye) eye.onclick = function () {
-      // the picture, full screen; a tap anywhere (or Esc) closes it
-      var ov = document.createElement('div'); ov.className = 'pq-view'; ov.setAttribute('role', 'dialog');
-      ov.innerHTML = '<img src="' + state.shot + '" alt=""><button type="button" aria-label="Close">&times;</button>';
-      var off = function () { ov.remove(); document.removeEventListener('keydown', onKey); };
-      var onKey = function (e) { if (e.key === 'Escape') off(); };
-      ov.onclick = off; document.addEventListener('keydown', onKey); document.body.appendChild(ov);
-    };
-    var del = document.getElementById('ss-del'); if (del) del.onclick = function () { state.shot = null; render(); };
-
     var formUtr = document.getElementById('form-utr');
     if (formUtr) {
       var sending = false;
@@ -531,14 +556,16 @@
           var r = await fetch('/api/public?sub=submit_claim', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ hostel_id: hostelId, res_id: resId, amount: amt, utr: utrVal, proof: state.shot || undefined })
+            body: JSON.stringify({ hostel_id: hostelId, res_id: resId, amount: amt, utr: utrVal, kind: state.kind || undefined })
           });
           var j = await r.json().catch(function () { return {}; });
           if (j && j.ok) {
             try { localStorage.removeItem(flagKey); } catch (e2) { /* private mode */ }
-            var done = j.duplicate ? T.already : T.sent;
+            var done = j.duplicate ? (j.message || T.already) : T.sent;
             formUtr.parentElement.innerHTML = '<div class="pq-done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><b>' + esc(done) + '</b><span>UTR ' + esc(utrVal) + ' · ' + inr(amt) + '</span></div>';
             var back2 = document.getElementById('pp-back'); if (back2) back2.remove();
+            var now = partNow();
+            if (now) { now.sent = true; state.step = 'pay'; setTimeout(render, 900); }
           } else {
             msg.innerHTML = '<span style="color:#d93025">' + esc((j && j.error) || T.failedSend) + '</span>';
             sending = false; btn.disabled = false; btn.textContent = T.submitUtr;
@@ -551,7 +578,7 @@
     }
   }
 
-  // back from the UPI app: show the proof step (UTR + screenshot) instead of the QR and Pay Now
+  // back from the UPI app: show the UTR step instead of the QR and Pay Now
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' || state.step !== 'pay' || !hostelIdParam) return;
     var at = 0; try { at = +localStorage.getItem('pay-went-' + (resIdParam || '') + '-' + (state.amount || rawAm)) || 0; } catch (e) { /* private mode */ }

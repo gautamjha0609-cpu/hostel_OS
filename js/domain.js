@@ -824,7 +824,11 @@ function siteGaps() {
 const allRooms = () => Store.all('room').slice().sort((a, b) => String(a.floor).localeCompare(String(b.floor), undefined, { numeric: true }) || String(a.no).localeCompare(String(b.no), undefined, { numeric: true }));
 const rooms = () => { const b = blockScope(); return b ? allRooms().filter(inScope) : allRooms(); };
 const roomById = id => Store.get(id);
-const roomName = id => { const r = roomById(id); return r ? r.no : '—'; };
+const roomNo = id => { const r = roomById(id); return r ? r.no : '—'; };
+// every place that shows a room says which block it is in: two blocks can both have a 101
+// short on purpose ("Boys · 101", not "Block Boys · 101"): it has to fit in chips, tiles and list rows
+const blockShort = k => String(blockName(k)).replace(/^\s*(block|ब्लॉक)\s+/i, '');
+const roomName = id => { const r = roomById(id); return !r ? '—' : blocksOn() && roomBlock(r) ? `${blockShort(roomBlock(r))} · ${r.no}` : r.no; };
 const allResidents = () => Store.all('res');
 const residents = () => { const b = blockScope(); return b ? allResidents().filter(resInScope) : allResidents(); };
 const activeRes = () => residents().filter(r => r.status === 'active' || r.status === 'notice');
@@ -968,9 +972,18 @@ function reversePayment(payId, reason = '') {
   }
   // 2. Revert any credit that was granted
   if (p.credit > 0 && r) {
-    const newCredit = Math.max(0, round2((r.credit || 0) - p.credit));
-    Store.patch(r.id, { credit: newCredit });
+    Store.patch(r.id, { credit: Math.max(0, round2((r.credit || 0) - p.credit)) });
+    let short = round2(p.credit - (r.credit || 0));   // part of this advance has already gone into later bills
+    for (const inv of resInvoices(p.resId).reverse()) {
+      if (!(short > 0)) break;
+      const take = Math.min(short, inv.creditUsed || 0, inv.paid || 0);
+      if (!(take > 0)) continue;
+      Store.put('inv', { ...inv, paid: round2(inv.paid - take), creditUsed: round2(inv.creditUsed - take) });
+      short = round2(short - take);
+    }
   }
+  // the UTR behind it is free again, so the resident who really paid it can send it
+  if (p.claimId && Store.get(p.claimId)) Store.patch(p.claimId, { status: 'rejected', reason: `${t('Payment reversed')}: ${String(reason).trim()}` });
   // 3. Mark payment as reversed
   Store.patch(payId, {
     reversed: true,
@@ -978,6 +991,7 @@ function reversePayment(payId, reason = '') {
     reversedBy: Store.me && Store.me.full_name,
     reversalReason: String(reason).trim()
   });
+  applyAdvance(p.resId, true);   // other advance still held covers what was just reopened
   alog('payment_reversal', `${inr(p.amount)} for ${r ? r.name : p.resId}: ${reason}`, {
     payId,
     amount: p.amount,
@@ -1110,28 +1124,43 @@ const loginCodeClean = s => { const raw = String(s || '').trim(); return raw ? s
 function loginCodeOf(h, n = 8) {
   return loginCodeClean(((h && h.settings) || {}).loginCode) || (slug((h && h.name) || 'hostel').replace(/\./g, '').slice(0, n)) || 'hostel';
 }
+// "Floor 1" of one block and of another are different floors, so a floor's UPI ID is kept per block.
+// (Values saved before that are under the floor name alone and still count until the floors are saved again.)
+const upiKey = (block, floor) => (blocksOn() ? `${block || ''}|${floor || ''}` : floor || '|');
+const upiFloorVal = (map, room) => { if (!map || !room) return ''; const fl = room.floor || ''; return map[`${roomBlock(room)}|${fl}`] || map[fl || '|'] || ''; };
 function upiFor(r, kind = 'rent') {
   const p = S().pay || {};
   if (!p.multi) return p.upiId || '';
-  const room = r && roomById(r.roomId), fl = room && room.floor, own = (room && p.roomUpi && p.roomUpi[room.id]) || {};
-  if (kind === 'elec') return own.elec || (fl && p.floorElecUpi && p.floorElecUpi[fl]) || p.elecUpi || p.upiId || '';
-  return own.rent || (fl && p.floorUpi && p.floorUpi[fl]) || p.upiId || '';
+  const room = r && roomById(r.roomId), own = (room && p.roomUpi && p.roomUpi[room.id]) || {};
+  if (kind === 'elec') return own.elec || upiFloorVal(p.floorElecUpi, room) || p.elecUpi || p.upiId || '';
+  return own.rent || upiFloorVal(p.floorUpi, room) || p.upiId || '';
 }
 // What one resident has to pay, grouped by the UPI ID it goes to. One group normally; two (Rent / Electricity)
 // when electricity is paid to a different account than the rent.
-function payBuckets(r) {
-  const open = openInv(r.id), p = S().pay || {};
-  const rentUpi = upiFor(r, 'rent'), elecUpi = upiFor(r, 'elec');
-  const mk = (kind, label, invs, upi) => ({ kind, label, invs, ids: invs.map(i => i.id), total: round2(sum(invs, invBal)), upi });
-  if (p.multi && elecUpi && rentUpi && elecUpi !== rentUpi) {
-    const el = open.filter(i => i.type === 'electricity'), rest = open.filter(i => i.type !== 'electricity');
-    return [rest.length && mk('rent', 'Pay Rent', rest, rentUpi), el.length && mk('elec', 'Pay Electricity Bill', el, elecUpi)].filter(Boolean);
+// What has been sent (UTR) and is waiting for the owner, part by part. One sent without a part covers rent first.
+// Same rule as partsDue in api/public.js.
+function waitingByKind(resId, open = openInv(resId)) {
+  const w = { rent: 0, elec: 0 }; let loose = 0;
+  for (const c of Store.all('claim')) {
+    if (c.resId !== resId || c.status !== 'pending') continue;
+    if (c.payKind === 'rent' || c.payKind === 'elec') w[c.payKind] += +c.amount || 0; else loose += +c.amount || 0;
   }
-  return open.length ? [mk('all', 'Pay now', open, rentUpi)] : [];
+  for (const k of ['rent', 'elec']) {
+    const billed = sum(open.filter(i => (i.type === 'electricity') === (k === 'elec')), invBal), share = Math.min(Math.max(0, billed - w[k]), loose);
+    w[k] = round2(w[k] + share); loose -= share;
+  }
+  return w;
 }
+// Rent (with late fees and every other charge) and electricity are two payments; only what is still unsent is listed.
+function payBuckets(r) {
+  const open = openInv(r.id), w = waitingByKind(r.id, open);
+  const mk = (kind, label, invs) => ({ kind, label, invs, ids: invs.map(i => i.id), total: round2(Math.max(0, sum(invs, invBal) - w[kind])), upi: upiFor(r, kind) });
+  return [mk('rent', 'Pay Rent', open.filter(i => i.type !== 'electricity')), mk('elec', 'Pay Electricity Bill', open.filter(i => i.type === 'electricity'))].filter(b => b.total > 0);
+}
+// Only who is paid. The amount is shown to the resident and they type it in their UPI app (no am= in the link or QR).
 function upiUri(amount, note, upi) {
   const p = S().pay;
-  return `upi://pay?pa=${encodeURIComponent(upi || p.upiId)}&pn=${encodeURIComponent(p.payee || (Store.hostel() || {}).name || '')}&am=${round2(amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent(String(note).slice(0, 60))}`;
+  return `upi://pay?pa=${encodeURIComponent(upi || p.upiId)}&pn=${encodeURIComponent(p.payee || (Store.hostel() || {}).name || '')}&cu=INR`;
 }
 // WhatsApp only links http(s), so we send a link to our static pay page that opens any UPI app + shows QR.
 function payLink(amount, note, extra = {}) {
@@ -1151,14 +1180,14 @@ function payLink(amount, note, extra = {}) {
 }
 // One pay link per UPI account the resident has to pay: [{ kind, label, amount, url }]
 function payLinksFor(r) {
-  const note = `${r.name.split(' ')[0]} ${roomName(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim();
+  const note = `${r.name.split(' ')[0]} ${roomNo(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim();
   return payBuckets(r).map(b => ({ kind: b.kind, label: b.label, amount: b.total, url: payLink(b.total, note, { resId: r.id, invId: b.ids.length === 1 ? b.ids[0] : undefined, upi: b.upi }) })).filter(x => x.url);
 }
 // The pay link for one resident and one invoice, with the note the owner will see in the bank statement.
 function payLinkFor(r, amount, inv) {
   // the resident's own account: rent / electricity by room and floor (one bill: its own kind)
   const upi = upiFor(r, inv && inv.type === 'electricity' ? 'elec' : 'rent');
-  return payLink(amount, `${r.name.split(' ')[0]} ${roomName(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim(), { resId: r.id, invId: inv ? inv.id : undefined, upi });
+  return payLink(amount, `${r.name.split(' ')[0]} ${roomNo(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim(), { resId: r.id, invId: inv ? inv.id : undefined, upi });
 }
 function upiPayUrl(resId, amount) {
   const r = resId ? resById(resId) : null;
@@ -1541,9 +1570,9 @@ function billsToCreate(ym = ymOf(today())) {
 function billMessage(r, kind = 'bill', invs) {
   const open = invs || openInv(r.id), total = sum(open, invBal), lang = waLang(r);
   const lines = open.map(i => `${i.title}: ${rs(invBal(i))}`).join('\n');
-  const note = `${r.name.split(' ')[0]} ${roomName(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim();
+  const note = `${r.name.split(' ')[0]} ${roomNo(r.roomId)} ${(Store.hostel() || {}).name || ''}`.trim();
   const invId = open.length === 1 ? open[0].id : undefined;
-  return { total, text: tpl(kind, { name: r.name.split(' ')[0], hostel: (Store.hostel() || {}).name, lines, total: rs(total), paylink: (() => { const L = invs ? [] : payLinksFor(r); return L.length > 1 ? L.map(x => `${t(x.label)} (${rs(x.amount)}):\n${x.url}`).join('\n\n') : (L.length === 1 ? L[0].url : payLink(total, note, { resId: r.id, invId })) || t('(ask owner for UPI)'); })(), link: appUrl() }, lang) };
+  return { total, text: tpl(kind, { name: r.name.split(' ')[0], hostel: (Store.hostel() || {}).name, lines, total: rs(total), paylink: (() => { const L = invs ? [] : payLinksFor(r); return (L.length ? L[0].url : payLink(total, note, { resId: r.id, invId })) || t('(ask owner for UPI)'); })(), link: appUrl() }, lang) };
 }
 function receiptMessage(pay) {
   const r = resById(pay.resId);
@@ -4470,11 +4499,13 @@ function runAutomationAll(force) {
     }
     if (acts) alog('rent', t('{n} rent bills created', { n: acts }));
   }
+  // advance left beside an unpaid bill is taken off by itself; a penalty the owner kept pending is left alone
+  if (can('payments')) for (const r of activeRes()) if (r.credit > 0 && applyAdvance(r.id, true)) acts++;
   // The late fee follows the hostel's own policy (Settings > Deposits & late fee): switched on there, it is added
   // to the bill by itself and shows in the resident's bill breakdown. It is not an automation rule any more.
   if (admin && S().rent.lateOn && (S().lateFee || {}).on !== false) {
     let n = 0;
-    for (const i of invoices()) if (i.type === 'rent' && invBal(i) > 0 && i.due < d0 && !Store.get(`inv-late-${i.id}`)) {
+    for (const i of invoices()) if (i.type === 'rent' && invBal(i) > 0 && i.due < d0 && !i.noLate && !Store.get(`inv-late-${i.id}`)) {
       const r = resById(i.resId); if (!r || r.status === 'left') continue;
       const late = calcLateFee({ invoice: i, todayDate: d0, lateSettings: S().lateFee });
       if (late.amount > 0) {
@@ -4639,7 +4670,14 @@ function monthlyBillTemplate(r, invs) {
   return { name, language: { code: m.language || 'en' }, components: [{ type: 'body', parameters: [p(r.name.split(' ')[0]), p(hostel), p(rs(b.total)), p(link)] }] };
 }
 // Month-by-month bill breakdown for one resident: rent, electricity, late fee, laundry, penalty and the rest.
+// Each bill line also says how much of it is already sent (UTR) and being checked: what is sent for rent (with every
+// other charge) or for electricity covers the oldest bill of that part first, as a payment does.
 function billBreakdown(resId, months = 4) {
+  const left = waitingByKind(resId), checking = {};
+  for (const i of openInv(resId).sort((a, b) => String(a.due || a.date || '').localeCompare(String(b.due || b.date || '')))) {
+    const k = i.type === 'electricity' ? 'elec' : 'rent', n = Math.min(invBal(i), left[k]);
+    checking[i.id] = n; left[k] = round2(left[k] - n);
+  }
   const invs = resInvoices(resId).filter(i => i.type !== 'deposit' && i.status !== 'void');
   const yms = [...new Set(invs.map(i => String(i.period && /^\d{4}-\d{2}$/.test(i.period) ? i.period : ymOf(i.date || today()))))].sort().reverse().slice(0, months);
   return yms.map(ym => {
@@ -4647,7 +4685,8 @@ function billBreakdown(resId, months = 4) {
     const pick = ty => sum(rows.filter(i => i.type === ty), i => i.amount);
     const known = ['rent', 'electricity', 'late', 'laundry', 'penalty'];
     const other = sum(rows.filter(i => !known.includes(i.type)), i => i.amount);
-    return { ym, rent: pick('rent'), electricity: pick('electricity'), late: pick('late'), laundry: pick('laundry'), penalty: pick('penalty'), other, total: sum(rows, i => i.amount), paid: sum(rows, i => i.paid || 0), due: sum(rows, i => invBal(i)) };
+    const lines = rows.map(i => ({ type: i.type, title: i.title, amount: i.amount, wait: checking[i.id] || 0, due: round2(Math.max(0, invBal(i) - (checking[i.id] || 0))), adv: i.creditUsed || 0, paid: round2(Math.max(0, (i.paid || 0) - (i.creditUsed || 0))), waived: i.waived || 0 }));
+    return { ym, lines, rent: pick('rent'), electricity: pick('electricity'), late: pick('late'), laundry: pick('laundry'), penalty: pick('penalty'), other, total: sum(rows, i => i.amount), paid: sum(rows, i => i.paid || 0), due: sum(rows, i => invBal(i)) };
   });
 }
 const monthlyBillMsgs = list => list.map(x => { const tp = monthlyBillTemplate(x.r, x.invs); return { phone: x.r.phone, text: billMessage(x.r, 'bill', x.invs).text, template: tp || undefined, label: `${x.r.name} · ${inr(x.due)}`, x }; });
@@ -5273,7 +5312,10 @@ function parseBankAmount(v) {
   if (/\b(cr|credit)\.?$/i.test(s)) dir = 'CR'; else if (/\b(dr|debit)\.?$/i.test(s)) dir = 'DR';
   if (/^\(.*\)$/.test(s) || /^-/.test(s) || /^-\s*(₹|rs|inr)/i.test(s)) dir = dir || 'DR';
   if (/^\+/.test(s)) dir = dir || 'CR';
-  s = s.replace(/(rs\.?|inr|₹|\bcr\b|\bdr\b|credit|debit)/gi, '').replace(/[,\s()+\-]/g, '');
+  s = s.replace(/(rs\.?|inr|₹|\bcr\b|\bdr\b|credit|debit)/gi, '').replace(/[\s()+\-]/g, '');
+  // "8000,00" / "8.000,00": a comma before exactly two digits is the decimal point (Indian grouping always ends in three)
+  if (/^[\d.]+,\d{2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
+  s = s.replace(/,/g, '');
   const n = parseFloat(s);
   return { v: isFinite(n) ? Math.abs(n) : 0, dir };
 }
@@ -5357,7 +5399,7 @@ async function inflateRaw(bytes) {
   const res = new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')));
   return new Uint8Array(await res.arrayBuffer());
 }
-async function unzipText(buf, want) {
+async function unzipText(buf, want, raw) {
   const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), dec = new TextDecoder();
   let eocd = -1;
   for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
@@ -5369,7 +5411,8 @@ async function unzipText(buf, want) {
     p += 46 + nlen + xlen + clen;
     if (!want(name)) continue;
     const start = loff + 30 + dv.getUint16(loff + 26, true) + dv.getUint16(loff + 28, true), data = u8.subarray(start, start + csize);
-    out[name] = dec.decode(method === 0 ? data : await inflateRaw(data));
+    const bytes = method === 0 ? data : await inflateRaw(data);
+    out[name] = raw ? bytes : dec.decode(bytes);
   }
   return out;
 }
@@ -5396,26 +5439,270 @@ async function xlsxSheetsText(buf) {
     return lines.join('\n');
   });
 }
+/* .xlsb: the same zip as .xlsx, but the parts are binary records (type, size, data) */
+function xlsbRecords(u8, fn) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  for (let p = 0; p < u8.length;) {
+    let type = u8[p++]; if (type & 0x80) type = (type & 0x7f) | (u8[p++] << 7);
+    let size = 0; for (let i = 0; i < 4; i++) { const b = u8[p++]; size |= (b & 0x7f) << (7 * i); if (!(b & 0x80)) break; }
+    fn(type, p, size, dv); p += size;
+  }
+}
+async function xlsbSheetsText(buf) {
+  const parts = await unzipText(buf, n => /^xl\/(sharedStrings\.bin|worksheets\/[^/]+\.bin)$/.test(n), true);
+  const wide = new TextDecoder('utf-16le'), str = (u8, at, dv) => wide.decode(u8.subarray(at + 4, at + 4 + dv.getUint32(at, true) * 2));
+  const ss = [], sst = parts['xl/sharedStrings.bin'];
+  if (sst) xlsbRecords(sst, (type, p, n, dv) => { if (type === 19) ss.push(str(sst, p + 1, dv)); });
+  const num = x => String(Math.round(x * 1e6) / 1e6);
+  const rk = v => { const x = v & 2 ? v >> 2 : new DataView(new Uint32Array([0, v & 0xfffffffc]).buffer).getFloat64(0, true); return num(v & 1 ? x / 100 : x); };
+  const names = Object.keys(parts).filter(n => n.startsWith('xl/worksheets/')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return names.map(name => {
+    const u8 = parts[name], lines = []; let cells = null;
+    const flush = () => { if (cells) lines.push(Array.from(cells, c => c || '').join('\t')); };
+    xlsbRecords(u8, (type, p, n, dv) => {
+      if (type === 0) { flush(); cells = []; return; }
+      if (!cells || !((type >= 2 && type <= 9) || type === 62)) return;
+      const col = dv.getUint32(p, true), at = p + 8;
+      const v = type === 2 ? rk(dv.getUint32(at, true)) : type === 5 || type === 9 ? num(dv.getFloat64(at, true)) : type === 7 ? ss[dv.getUint32(at, true)] : type === 6 || type === 8 ? str(u8, at, dv) : type === 62 ? str(u8, at + 1, dv) : '';
+      if (col < 200) cells[col] = cellText(v);
+    });
+    flush();
+    return lines.join('\n');
+  });
+}
+/* .ods (LibreOffice / Google export) */
+async function odsSheetsText(buf) {
+  const xml = String((await unzipText(buf, n => n === 'content.xml'))['content.xml'] || '');
+  return [...xml.matchAll(/<table:table\b[^>]*>([\s\S]*?)<\/table:table>/g)].map(tb => [...tb[1].matchAll(/<table:table-row\b[^>]*?(?:\/>|>([\s\S]*?)<\/table:table-row>)/g)].map(row => {
+    const cells = [];
+    for (const c of String(row[1] || '').matchAll(/<table:(?:covered-)?table-cell\b([^>]*?)(?:\/>|>([\s\S]*?)<\/table:(?:covered-)?table-cell>)/g)) {
+      const at = c[1], value = (at.match(/office:(?:value|date-value)="([^"]*)"/) || [])[1];
+      const text = cellText(value != null ? value : xmlText(String(c[2] || '').replace(/<\/text:p>/g, ' ')));
+      for (let i = Math.min(+(at.match(/number-columns-repeated="(\d+)"/) || [])[1] || 1, 50); i > 0 && cells.length < 200; i--) cells.push(text);
+    }
+    return cells.join('\t').replace(/\t+$/, '');
+  }).join('\n'));
+}
 function htmlTableText(html) {
   const rows = [...String(html).matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map(m => [...m[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(c => cellText(xmlText(c[1].replace(/<br\s*\/?>/gi, ' ')))).join('\t'));
   if (!rows.length) throw new Error('No table was found in this file.');
   return rows.join('\n');
 }
-// File (or {name, bytes}) -> parsed statement rows (the first sheet / table that has a statement in it)
-async function readBankStatementFile(file) {
+/* Old binary Excel (.xls, BIFF8 inside an OLE2 container) -> one tab-separated text per worksheet. */
+function xlsSheetsText(u8) {
+  const bad = () => new Error('This old Excel (.xls) file could not be read. Save it as .xlsx or CSV and upload again.');
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const u16 = o => dv.getUint16(o, true), u32 = o => dv.getUint32(o, true);
+  const ssz = 1 << u16(30), secAt = n => (n + 1) * ssz, END = 0xFFFFFFFA;
+  const difat = []; for (let i = 0; i < 109; i++) difat.push(u32(76 + i * 4));
+  for (let s = u32(68), k = 0; s < END && k < 1000; k++) { const p = secAt(s); for (let i = 0; i < ssz / 4 - 1; i++) difat.push(u32(p + i * 4)); s = u32(p + ssz - 4); }
+  const fat = []; for (const s of difat.slice(0, u32(44))) if (s < END) for (let i = 0; i < ssz / 4; i++) fat.push(u32(secAt(s) + i * 4));
+  const join = parts => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+  const chain = start => { const parts = []; for (let s = start; s < END && parts.length <= fat.length; s = fat[s]) parts.push(u8.subarray(secAt(s), secAt(s) + ssz)); return join(parts); };
+  const dir = chain(u32(48)), dd = new DataView(dir.buffer);
+  let book = null, root = null;
+  for (let p = 0; p + 128 <= dir.length; p += 128) {
+    const len = Math.max(0, dd.getUint16(p + 64, true) - 2); let name = ''; for (let i = 0; i < len; i += 2) name += String.fromCharCode(dd.getUint16(p + i, true));
+    const e = { start: dd.getUint32(p + 116, true), size: dd.getUint32(p + 120, true) };
+    if (dir[p + 66] === 5) root = e;
+    if (/^(workbook|book)$/i.test(name)) book = e;
+  }
+  if (!book) throw bad();
+  let wb;
+  if (book.size >= u32(56)) wb = chain(book.start).subarray(0, book.size);
+  else {   // a small file keeps the workbook in the "mini" stream of 64-byte sectors
+    const mini = chain(root.start), mf = chain(u32(60)), md = new DataView(mf.buffer), parts = [];
+    for (let s = book.start; s < END && parts.length * 64 < book.size; s = md.getUint32(s * 4, true)) parts.push(mini.subarray(s * 64, s * 64 + 64));
+    wb = join(parts).subarray(0, book.size);
+  }
+  const d = new DataView(wb.buffer, wb.byteOffset, wb.byteLength), recs = [];
+  for (let p = 0; p + 4 <= wb.length;) { const id = d.getUint16(p, true), len = d.getUint16(p + 2, true); recs.push({ id, at: p + 4, len }); p += 4 + len; }
+  // the shared strings; a long table continues into CONTINUE records, sometimes in the middle of a string
+  const sst = [], si = recs.findIndex(r => r.id === 0x00FC);
+  if (si >= 0) {
+    const segs = [recs[si]]; for (let i = si + 1; recs[i] && recs[i].id === 0x003C; i++) segs.push(recs[i]);
+    let seg = 0, pos = segs[0].at + 8;
+    const end = () => segs[seg].at + segs[seg].len;
+    const next = () => { seg++; if (!segs[seg]) throw bad(); pos = segs[seg].at; };
+    const byte = () => { if (pos >= end()) next(); return wb[pos++]; };
+    const word = () => byte() | (byte() << 8), dword = () => (word() | (word() << 16)) >>> 0;
+    const count = d.getUint32(segs[0].at + 4, true);
+    for (let k = 0; k < count; k++) {
+      if (pos >= end() && !segs[seg + 1]) break;
+      const n = word(); let flags = byte(), wide = flags & 1;
+      const rich = flags & 8 ? word() : 0, ext = flags & 4 ? dword() : 0;
+      let s = '';
+      for (let i = 0; i < n; i++) {
+        if (pos >= end()) { next(); wide = wb[pos++] & 1; }
+        s += String.fromCharCode(wide ? byte() | (byte() << 8) : byte());
+      }
+      for (let i = 0; i < rich * 4 + ext; i++) byte();
+      sst.push(s);
+    }
+  }
+  const str = (at, n) => { const wide = wb[at] & 1; let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(wide ? wb[at + 1 + i * 2] | (wb[at + 2 + i * 2] << 8) : wb[at + 1 + i]); return s; };
+  const rk = v => { const b = new DataView(new ArrayBuffer(8)); let n; if (v & 2) n = v >> 2; else { b.setUint32(4, (v & 0xFFFFFFFC) >>> 0, true); n = b.getFloat64(0, true); } return v & 1 ? n / 100 : n; };
+  const sheets = []; let cells = null, last = null;
+  const put = (r, c, v) => { if (cells) (cells[r] = cells[r] || [])[c] = cellText(v); };
+  for (const r of recs) {
+    const a = r.at;
+    if (r.id === 0x002F) throw new Error('This Excel file is password protected. Open it, remove the password, save it and upload again.');
+    if (r.id === 0x0809) { if (r.len >= 4 && d.getUint16(a + 2, true) === 0x0010) { cells = []; sheets.push(cells); } else cells = null; continue; }
+    if (!cells || r.len < 6) continue;
+    const row = d.getUint16(a, true), col = d.getUint16(a + 2, true);
+    if (r.id === 0x00FD) put(row, col, sst[d.getUint32(a + 6, true)]);
+    else if (r.id === 0x0203) put(row, col, d.getFloat64(a + 6, true));
+    else if (r.id === 0x027E) put(row, col, rk(d.getUint32(a + 6, true)));
+    else if (r.id === 0x00BD) { for (let i = 0; i < (r.len - 6) / 6; i++) put(row, col + i, rk(d.getUint32(a + 6 + i * 6, true))); }
+    else if (r.id === 0x0204) put(row, col, str(a + 8, d.getUint16(a + 6, true)));
+    else if (r.id === 0x0006) { if (d.getUint16(a + 12, true) !== 0xFFFF) put(row, col, d.getFloat64(a + 6, true)); else last = { row, col }; }
+    else if (r.id === 0x0207 && last) { put(last.row, last.col, str(a + 2, d.getUint16(a, true))); last = null; }
+  }
+  if (!sheets.length) throw bad();
+  return sheets.map(rows => Array.from(rows, x => Array.from(x || [], v => v || '').join('\t')).join('\n'));
+}
+async function fileBytes(file) {
   // (a browser File has its own bytes() method: only a ready byte array counts here)
   const raw = file.bytes instanceof Uint8Array || file.bytes instanceof ArrayBuffer ? file.bytes : await file.arrayBuffer();
-  const buf = new Uint8Array(raw), name = String(file.name || '').toLowerCase();
+  const buf = new Uint8Array(raw);
   if (buf.length < 4) throw new Error('The file is empty.');
-  const head = String.fromCharCode(...buf.subarray(0, 8));
-  if (head.startsWith('%PDF')) throw new Error('PDF statements cannot be read. Download the statement as Excel (.xlsx) or CSV from your bank and upload that.');
-  if (buf[0] === 0xD0 && buf[1] === 0xCF && buf[2] === 0x11 && buf[3] === 0xE0) throw new Error('This is an old Excel (.xls) file. Open it in Excel / Google Sheets and save it as .xlsx or CSV, then upload again.');
-  let texts;
-  if (head.startsWith('PK')) texts = await xlsxSheetsText(buf);
-  else {
-    const txt = new TextDecoder().decode(buf).replace(/^﻿/, '');
-    texts = /<table[\s>]/i.test(txt.slice(0, 20000)) || /^\s*</.test(txt) ? [htmlTableText(txt)] : [txt];
+  return buf;
+}
+const isPdf = buf => String.fromCharCode(...buf.subarray(0, 5)) === '%PDF-';
+
+/* PDF statements. pdf.js (vendor/, loaded only when a PDF is picked) gives every piece of text with its place
+ * on the page; lines and amount columns are rebuilt from those places. */
+async function pdfPages(buf, password) {
+  if (!globalThis.pdfjsLib) await import('/vendor/pdf.min.mjs');
+  const lib = globalThis.pdfjsLib;
+  if (!lib.GlobalWorkerOptions.workerSrc) lib.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.mjs';
+  const task = lib.getDocument({ data: buf.slice(), password: password || undefined, isEvalSupported: false, disableFontFace: true, verbosity: 0 });
+  try {
+    const doc = await task.promise, pages = [];
+    if (doc.numPages > 150) throw new Error('This statement has too many pages. Download a shorter date range.');
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n), view = page.getViewport({ scale: 1 }), content = await page.getTextContent();
+      pages.push(content.items.filter(it => it.str && it.str.trim()).map(it => {
+        const m = lib.Util.transform(view.transform, it.transform);
+        return { s: it.str.trim(), x: m[4], y: m[5], w: it.width, h: Math.hypot(m[2], m[3]) || 8 };
+      }));
+    }
+    return pages;
+  } catch (e) {
+    if (e && e.name === 'PasswordException') throw Object.assign(new Error(password ? 'Wrong password. Try again.' : 'This PDF is locked with a password.'), { needPassword: true });
+    if (/too many pages/.test(e && e.message)) throw e;
+    throw new Error('This PDF could not be read. Download the statement again, or use Excel / CSV.');
+  } finally { try { await task.destroy(); } catch (e) { /* already closed */ } }
+}
+const pdfMoney = s => stmtMoney(s) && /\.\d{1,2}(?!\d)|\d,\d|₹|^rs|^inr/i.test(s);
+function pdfEntries(pages) {
+  // 1. words that sit on one row make a line; words close together make one cell (an amount stays on its own)
+  const lines = [];
+  pages.forEach((items, page) => {
+    const rows = [];
+    for (const it of items.slice().sort((a, b) => a.y - b.y || a.x - b.x)) {
+      const last = rows[rows.length - 1];
+      if (last && Math.abs(it.y - last.y) <= Math.max(2, it.h * 0.45)) last.items.push(it);
+      else rows.push({ y: it.y, h: it.h, page, items: [it] });
+    }
+    for (const r of rows) {
+      r.cells = [];
+      for (const it of r.items.sort((a, b) => a.x - b.x)) {
+        const c = r.cells[r.cells.length - 1], gap = c ? it.x - c.x1 : 0;
+        const join = c && gap < it.h * 0.9 && (/^(cr|dr)\.?$/i.test(it.s) || (!pdfMoney(c.s) && !pdfMoney(it.s)));
+        if (join) { c.s += (gap < it.h * 0.2 ? '' : ' ') + it.s; c.x1 = it.x + it.w; }
+        else r.cells.push({ s: it.s, x0: it.x, x1: it.x + it.w });
+      }
+      r.text = r.cells.map(c => c.s).join(' ');
+      r.money = r.cells.filter(c => pdfMoney(c.s));
+      r.date = r.cells.map(c => parseBankDate(c.s)).find(Boolean) || '';
+      lines.push(r);
+    }
+  });
+  if (!lines.length) throw new Error('This PDF is a scan or photo and has no readable text. Upload the statement as Excel, CSV or a PDF downloaded from the bank.');
+  const isHead = r => !r.money.length && /\b(date|dt)\b/i.test(r.text) && /amount|amt|credit|deposit|withdrawal|debit|balance/i.test(r.text);
+  const head = lines.find(isHead);
+  // 2. amounts are lined up on their right edge (or left): those edges are the columns
+  const money = lines.flatMap(r => r.money);
+  const groups = key => { const out = []; for (const c of money.slice().sort((a, b) => a[key] - b[key])) { const g = out[out.length - 1]; if (g && c[key] - g.at <= 8) { g.cells.push(c); g.at = c[key]; } else out.push({ at: c[key], cells: [c] }); } return out; };
+  const byRight = groups('x1'), byLeft = groups('x0'), cols = byLeft.length < byRight.length ? byLeft : byRight;
+  for (const g of cols) {
+    g.x0 = Math.min(...g.cells.map(c => c.x0)); g.x1 = Math.max(...g.cells.map(c => c.x1));
+    const near = head ? head.cells.map(c => ({ c, d: Math.max(0, c.x0 - g.x1, g.x0 - c.x1) * 1000 + Math.abs((c.x0 + c.x1) - (g.x0 + g.x1)) })).sort((a, b) => a.d - b.d)[0] : null;
+    g.name = near ? near.c.s.toLowerCase() : '';
   }
+  // 3. a transaction starts at a line with a date and an amount; wrapped narration lines belong to one of them
+  const dated = lines.some(r => r.money.length && r.date);
+  const anchor = r => r.money.length > 0 && (!dated || !!r.date || /opening|brought forward|\bb\/f\b/i.test(r.text));
+  const loose = r => !r.money.length && !isHead(r) && !/\bpage\b|statement|generated|closing|opening|\btotal\b/i.test(r.text);
+  const first = lines.findIndex(anchor);
+  // narration starting above its amount line means the rows are centred, not top aligned
+  const centred = first > 0 && loose(lines[first - 1]) && lines[first - 1].page === lines[first].page && lines[first].y - lines[first - 1].y < lines[first].h * 1.8;
+  lines.forEach((r, i) => {
+    if (anchor(r)) { r.parts = r.parts || []; r.parts.push(r); return; }
+    if (!loose(r)) return;
+    let prev = null, next = null;
+    for (let k = i - 1; k >= 0 && lines[k].page === r.page; k--) { if (anchor(lines[k])) { prev = lines[k]; break; } if (r.y - lines[k].y > r.h * 6) break; }
+    for (let k = i + 1; k < lines.length && lines[k].page === r.page; k++) { if (anchor(lines[k])) { next = lines[k]; break; } if (lines[k].y - r.y > r.h * 6) break; }
+    const dp = prev ? r.y - prev.y : Infinity, dn = next ? next.y - r.y : Infinity;
+    let owner = null;
+    if (!centred) { const above = lines[i - 1]; if (prev && above && (above === prev || above.owner === prev) && r.y - above.y <= r.h * 2.2) owner = prev; }
+    else if (Math.abs(dp - dn) > 1 && Math.min(dp, dn) <= r.h * 2.6) owner = dp < dn ? prev : next;   // exactly half-way: left alone
+    if (owner) { r.owner = owner; (owner.parts = owner.parts || []).push(r); }
+  });
+  const rows = lines.filter(anchor).map(a => {
+    const texts = a.parts.sort((x, y) => x.y - y.y).map(p => p.cells.filter(c => !pdfMoney(c.s)).map(c => c.s).join(' ')).filter(Boolean);
+    // a long reference can break across two lines: the joined number is added beside the pieces
+    const glued = texts.slice(1).map((s, i) => { const a1 = texts[i].split(/[\s/|:-]+/).pop(), b1 = s.split(/[\s/|:-]+/)[0]; return /\d$/.test(a1) && /^\d/.test(b1) ? a1 + b1 : ''; }).filter(Boolean);
+    const slot = cols.map(g => (a.money.find(c => g.cells.includes(c)) || {}).s || '');
+    return { a, slot, line: [a.date, texts.concat(glued).join(' '), ...slot].join('\t') };
+  });
+  // 4. in or out: from the running balance, else from the column heading or a Cr / Dr mark
+  const out = statementByBalance(rows.map(r => r.line));
+  out.forEach((e, i) => {
+    const { a, slot } = rows[i];
+    e.date = a.date;
+    if (e.direction) return;
+    const pick = (re, not) => { const k = slot.findIndex((v, j) => v && re.test(cols[j].name) && !not.test(cols[j].name) && stmtMoney(v).v > 0); return k < 0 ? 0 : stmtMoney(slot[k]).v; };
+    const cr = pick(/credit|deposit|\bcr\b/, /debit|withdraw|balance/), dr = pick(/debit|withdraw|\bdr\b/, /credit|deposit|balance/);
+    if (cr && !dr) { e.amount = cr; e.direction = 'CR'; }
+    else if (dr && !cr) { e.amount = dr; e.direction = 'DR'; }
+    else if (a.cells.some(c => /^(cr|credit)$/i.test(c.s)) || /\breceived from\b/i.test(e.narration)) e.direction = 'CR';
+    else if (a.cells.some(c => /^(dr|debit)$/i.test(c.s)) || /\bpaid to\b/i.test(e.narration)) e.direction = 'DR';
+  });
+  // lines that joined no transaction are kept: a UTR found only there is shown for checking, not lost
+  return out.concat(lines.filter(r => !anchor(r) && !r.owner).map(r => ({ raw: r.text, narration: r.text, amount: null, direction: null, date: r.date })));
+}
+
+// File (or {name, bytes}) -> one text table per sheet
+async function bankFileTexts(file) {
+  const buf = await fileBytes(file);
+  const head = String.fromCharCode(...buf.subarray(0, 8));
+  if (buf[0] === 0xD0 && buf[1] === 0xCF && buf[2] === 0x11 && buf[3] === 0xE0) {
+    try { return xlsSheetsText(buf); } catch (e) { if (/password/i.test(e.message)) throw e; throw new Error('This old Excel (.xls) file could not be read. Save it as .xlsx or CSV and upload again.'); }
+  }
+  if (head.startsWith('PK')) {
+    // the names inside the zip say which spreadsheet it is (.xlsx and .xlsm are alike)
+    const names = new TextDecoder('latin1').decode(buf);
+    if (names.includes('xl/workbook.bin')) return xlsbSheetsText(buf);
+    if (names.includes('content.xml') && !names.includes('xl/workbook.xml')) return odsSheetsText(buf);
+    return xlsxSheetsText(buf);
+  }
+  const txt = new TextDecoder().decode(buf).replace(/^﻿/, '');
+  return /<table[\s>]/i.test(txt.slice(0, 20000)) || /^\s*</.test(txt) ? [htmlTableText(txt)] : [txt];
+}
+// File -> parsed statement rows (the first sheet / table that has a statement in it)
+async function readBankStatementFile(file) {
+  const buf = await fileBytes(file), name = String(file.name || '').toLowerCase();
+  if (isPdf(buf)) {
+    let entries;
+    try { entries = pdfEntries(await pdfPages(buf)); } catch (e) { throw e.needPassword ? new Error('This PDF is locked with a password. Save it without the password, or use Excel / CSV.') : e; }
+    const rows = entries.filter(x => x.direction && x.amount > 0).map((x, i) => { const ref = extractBankRef('', x.narration); return { ...x, lineNo: i + 1, ref, utr: ref }; });
+    if (!rows.length) throw new Error('No transactions were found in this PDF.');
+    rows.meta = {};
+    return rows;
+  }
+  const texts = await bankFileTexts({ name, bytes: buf });
   let firstErr = null;
   for (const tx of texts) {
     if (!tx || !tx.trim()) continue;
@@ -5473,6 +5760,231 @@ function matchUtrClaims(rows, claims) {
   });
   out.credits = credits.length;
   return out;
+}
+
+/* ------------------------------------------------------------ bulk approval of resident UPI payments
+ * Layout-free: the UTR is searched in the whole row, and whether money came in is read from the headings or,
+ * when there are none, from the running balance. Anything that is not certain is left for the owner. */
+const stmtMoney = v => {
+  const s = String(v || '').trim();
+  return /^\(?[-+]?\s*(?:₹|rs\.?|inr)?\s*[-+]?(?:\d{1,3}(?:,\d{2,3})+|\d{1,9})(?:\.\d+)?\)?\s*(?:cr|dr)?\.?$/i.test(s) ? parseBankAmount(s) : null;
+};
+// no usable headings: the column that goes up and down by another number of the same line is the balance
+function statementByBalance(lines) {
+  const rows = lines.map(raw => ({ raw, cells: raw.split(raw.includes('\t') ? /\t/ : /[,;|](?=(?:[^"]*"[^"]*")*[^"]*$)/).map(c => c.replace(/^\s*"|"\s*$/g, '').trim()) }));
+  rows.forEach(r => { r.money = r.cells.map(stmtMoney); });
+  const width = rows.reduce((n, r) => Math.max(n, r.cells.length), 0), near = (a, b) => Math.abs(a - b) < 0.01;
+  const signed = m => (m.dir === 'DR' ? -m.v : m.v);
+  let best = null;
+  for (let j = 0; j < width; j++) for (const step of [1, -1]) {   // oldest first, or newest first
+    const idx = rows.map((r, i) => (r.money[j] ? i : -1)).filter(i => i >= 0), found = new Map();
+    for (let k = 0; k < idx.length; k++) {
+      const i = idx[k], p = idx[k - step]; if (p === undefined) continue;
+      const delta = signed(rows[i].money[j]) - signed(rows[p].money[j]);
+      if (Math.abs(delta) > 0.005 && rows[i].money.some((m, c) => m && c !== j && near(m.v, Math.abs(delta)))) found.set(i, delta);
+    }
+    if (found.size >= 2 && found.size >= (idx.length - 1) * 0.6 && (!best || found.size > best.found.size)) best = { j, found };
+  }
+  return rows.map((r, i) => {
+    let amount = null, direction = null;
+    if (best && best.found.has(i)) { const d = best.found.get(i); amount = round2(Math.abs(d)); direction = d > 0 ? 'CR' : 'DR'; }
+    else {
+      const m = r.money.filter((x, c) => x && x.v > 0 && (!best || c !== best.j));
+      if (m.length === 1) { amount = m[0].v; direction = m[0].dir; }
+    }
+    const date = r.cells.map(parseBankDate).find(Boolean) || '';
+    return { raw: r.raw, narration: r.cells.join(' '), amount, direction, date };
+  });
+}
+// one table -> the lines that matter: { raw, narration, amount, direction: 'CR' | 'DR' | null, date }
+function statementEntries(text) {
+  const lines = String(text || '').split(/\r?\n/).filter(l => l.trim());
+  let parsed = null;
+  try { parsed = parseBankStatement(text); } catch (e) { parsed = null; }
+  if (parsed && parsed.length) {
+    const c = parsed.meta.columns;
+    // one amount column and nothing that says in or out: trust the running balance if there is one.
+    // A column that marks money going out (minus or Dr) says it itself: the unmarked amounts are money received.
+    if (!c.credit && !c.debit && !c.type && !parsed.some(r => r.direction === 'DR')) { const b = statementByBalance(lines); if (b.filter(x => x.direction).length >= parsed.length * 0.6) return b; }
+    const seen = new Set(parsed.map(r => r.lineNo));
+    const recs = bankCsvRecords(text, parsed.meta.delimiter === 'tab' ? '\t' : parsed.meta.delimiter);
+    // lines the reader skipped are kept too: a UTR found only there is shown for checking, not lost
+    return parsed.concat(recs.map((cells, i) => ({ lineNo: i + 1, raw: cells.join(' '), narration: cells.join(' '), amount: null, direction: null, date: '' })).filter(x => x.lineNo > parsed.meta.headerRow && !seen.has(x.lineNo)));
+  }
+  return statementByBalance(lines);
+}
+async function readStatementEntries(file, password) {
+  const buf = await fileBytes(file);
+  if (isPdf(buf)) {
+    const e = pdfEntries(await pdfPages(buf, password));
+    if (e.some(x => x.direction === 'CR')) return e;
+  } else {
+    for (const text of await bankFileTexts({ name: file.name, bytes: buf })) {
+      const e = statementEntries(text);
+      if (e.some(x => x.direction === 'CR')) return e;
+    }
+  }
+  throw new Error('No money received entries could be found in this file. Download the statement from your bank and upload it again.');
+}
+const utrKey = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// every claim lands in exactly one of: matched, extra, less, utr, missing, other
+function matchRentClaims(entries, claims, pays = []) {
+  const out = { matched: [], extra: [], less: [], utr: [], missing: [], other: [] };
+  const paidRefs = new Set(pays.filter(p => !p.reversed && !p._del && p.ref).map(p => utrKey(p.ref)));
+  const count = new Map(); for (const c of claims) count.set(utrKey(c.utr), (count.get(utrKey(c.utr)) || 0) + 1);
+  // Excel writes long numbers as 4.12345678901E+11
+  const text = entries.map(e => String(e.raw || e.narration || '').toUpperCase().replace(/\b\d\.\d+E\+?1\d\b/g, m => { const n = Number(m); return Number.isSafeInteger(n) ? String(n) : m; }));
+  const finder = u => {
+    const num = /^\d+$/.test(u), edge = num ? '[^0-9]' : '[^A-Z0-9]';
+    const forms = num && u.startsWith('0') ? `(?:${u}|${u.replace(/^0+/, '')})` : u;   // a spreadsheet drops leading zeros
+    return new RegExp(`(^|${edge})${forms}(${edge}|$)`);
+  };
+  const used = new Set(), left = [];
+  for (const c of claims) {
+    const u = utrKey(c.utr), other = why => out.other.push({ claim: c, why });
+    if (paidRefs.has(u)) { other('This UTR is already recorded as a payment'); continue; }
+    if (count.get(u) > 1) { other('Two payments have the same UTR'); continue; }
+    if (u.length < 8) { other('The UTR is too short to match'); continue; }
+    const re = finder(u), hits = []; text.forEach((s, i) => { if (re.test(s)) hits.push(i); });
+    if (!hits.length) { left.push(c); continue; }
+    hits.forEach(i => used.add(i));
+    const e = entries[hits[0]];
+    if (hits.length > 1) other('This UTR is on more than one line of the statement');
+    else if (e.direction === 'DR') other('The statement shows this UTR as money going out');
+    else if (e.direction !== 'CR' || !(e.amount > 0)) other('The amount of this line could not be read');
+    else {
+      const diff = round2(e.amount - c.amount);
+      out[Math.abs(diff) < 1 ? 'matched' : diff > 0 ? 'extra' : 'less'].push({ claim: c, row: e, received: round2(e.amount), diff });
+    }
+  }
+  for (const c of left) {
+    const i = entries.findIndex((e, k) => !used.has(k) && e.direction === 'CR' && Math.abs(e.amount - c.amount) < 0.01 && !(text[k].match(/\d{12}/g) || []).some(x => paidRefs.has(x)));
+    if (i >= 0) { used.add(i); out.utr.push({ claim: c, row: entries[i] }); } else out.missing.push({ claim: c });
+  }
+  out.total = claims.length; out.credits = entries.filter(e => e.direction === 'CR').length;
+  return out;
+}
+// Where a claim's money goes: its own part first (Rent or Electricity), then the other part's open bills,
+// then advance. The other part is left alone while its own UTR is still being checked, so it is not paid twice.
+function claimPlan(c) {
+  const open = openInv(c.resId), tagged = c.payKind === 'elec' || c.payKind === 'rent';
+  const mine = tagged ? open.filter(i => (i.type === 'electricity') === (c.payKind === 'elec')) : open;
+  const other = open.filter(i => !mine.includes(i)), otherDue = round2(sum(other, invBal));
+  const otherSent = tagged ? sum(Store.all('claim').filter(x => x.resId === c.resId && x.id !== c.id && x.status === 'pending' && x.payKind && x.payKind !== c.payKind), x => +x.amount) : 0;
+  const held = otherDue > 0 && otherSent >= otherDue;
+  return { first: mine.map(i => i.id), skip: held ? other.map(i => i.id) : null, due: round2(sum(mine, invBal)), otherDue: held ? 0 : otherDue, otherKind: c.payKind === 'elec' ? 'Rent' : 'Electricity' };
+}
+// Advance never sits beside an unpaid bill: it pays the oldest open ones. Only the money whose own UTR is
+// still being checked is left for that UTR.
+// which bills the advance would pay, and how much of each
+function advancePlan(resId, skipPenalty) {
+  const r = resById(resId), rows = []; let left = round2((r && r.credit) || 0); if (!(left > 0)) return rows;
+  const part = i => (i.type === 'electricity' ? 'elec' : 'rent'), open = openInv(resId), free = { rent: 0, elec: 0 };
+  open.forEach(i => { free[part(i)] += invBal(i); });
+  Store.all('claim').filter(c => c.resId === resId && c.status === 'pending').forEach(c => { free[c.payKind === 'elec' ? 'elec' : 'rent'] -= +c.amount || 0; });
+  for (const inv of open) {
+    if (skipPenalty && inv.type === 'penalty') continue;
+    const take = round2(Math.min(left, invBal(inv), Math.max(0, free[part(inv)])));
+    if (!(take > 0)) continue;
+    rows.push({ inv, take });
+    free[part(inv)] -= take; left = round2(left - take);
+  }
+  return rows;
+}
+function applyAdvance(resId, skipPenalty) {
+  const rows = advancePlan(resId, skipPenalty), used = round2(sum(rows, x => x.take));
+  if (!used) return 0;
+  rows.forEach(({ inv, take }) => Store.put('inv', { ...inv, paid: round2((inv.paid || 0) + take), creditUsed: round2((inv.creditUsed || 0) + take) }));
+  Store.patch(resId, { credit: round2(resById(resId).credit - used) });
+  return used;
+}
+/* The one way a resident's UPI payment is approved (by hand or in bulk): the money that really arrived is
+ * recorded. Less than the bill leaves the rest due; more stays with the resident for the next bill. */
+function approveRentClaim(claimId, received, date) {
+  const c = Store.get(claimId);
+  if (!c || c.kind !== 'claim' || c.status !== 'pending') throw new AppError('This payment is already processed');
+  const amount = round2(+received);
+  if (!(amount > 0)) throw new AppError('Enter the amount received');
+  const u = utrKey(c.utr);
+  if (u && Store.all('pay').some(p => !p.reversed && !p._del && utrKey(p.ref) === u)) throw new AppError('This UTR is already recorded as a payment');
+  const plan = claimPlan(c);
+  const pay = recordPayment({ resId: c.resId, amount, mode: 'upi', ref: c.utr, date: date && date <= today() ? date : c.date, claimId: c.id, invIds: plan.first, exclude: plan.skip, idempotencyKey: `claim-pay-${c.id}` });
+  Store.patch(c.id, { status: 'approved', payId: pay.id, received: amount, reconciledAt: nowIso(), by: (Store.me && Store.me.full_name) || 'Admin' });
+  applyAdvance(c.resId);   // if less came than this UTR promised, advance already held covers the rest
+  return pay;
+}
+
+/* ------------------------------------------------------------ the statement is uploaded once and shared
+ * Only what matching needs is kept: money received (plus a line going out that carries a pending UTR), with a
+ * short narration and its long reference tokens. One statement at a time; a new upload replaces it. */
+const STMT_ID = 'stmt-current';
+const stmtTokens = s => [...new Set((String(s || '').toUpperCase().replace(/\b\d\.\d+E\+?1\d\b/g, m => { const n = Number(m); return Number.isSafeInteger(n) ? String(n) : m; }).match(/[A-Z0-9]{8,}/g) || []).filter(x => /\d{4}/.test(x)))];
+const refKey = v => utrKey(v).replace(/^0+/, '');
+function saveStatement(entries, name) {
+  const pending = new Set(Store.all('claim').filter(c => c.status === 'pending').map(c => refKey(c.utr)).filter(Boolean));
+  const lines = [];
+  for (const e of entries) {
+    const k = stmtTokens(`${e.raw || ''} ${e.narration || ''}`);
+    if (e.direction !== 'CR' && !k.some(x => pending.has(x.replace(/^0+/, '')))) continue;
+    lines.push({ a: e.amount, d: e.date || '', dir: e.direction || '', n: String(e.narration || e.raw || '').replace(/\s+/g, ' ').trim().slice(0, 120), k: k.slice(0, 6) });
+  }
+  // A new upload replaces the earlier statement. A credit the owner already recorded stays marked,
+  // so uploading the same period again cannot offer it a second time.
+  const old = statementDoc(), key = l => `${l.dir}|${l.a}|${l.d}|${l.n}`, done = new Map();
+  for (const l of old ? old.lines : []) if (l.used) done.set(key(l), (done.get(key(l)) || 0) + 1);
+  for (const l of lines) { const n = done.get(key(l)) || 0; if (n) { l.used = true; done.set(key(l), n - 1); } }
+  const all = lines.slice(-4000);
+  return keepStatement({ id: STMT_ID, name: String(name || '').slice(0, 80), ts: nowIso(), credits: all.filter(l => l.dir === 'CR').length, lines: all });
+}
+// The database lets only the owner and managers save this record. For anyone else it stays on this device,
+// so their upload still works and nothing is refused on sync.
+let stmtLocal = null;
+function keepStatement(doc) {
+  const c = Store.ctx;
+  if (c && !['owner', 'manager', 'super'].includes(c.role)) { stmtLocal = { ...doc, hostelId: c.hostelId }; return stmtLocal; }
+  stmtLocal = null;
+  return Store.put('stmt', doc);
+}
+const statementDoc = () => { const d = (stmtLocal && stmtLocal.hostelId === (Store.ctx || {}).hostelId ? stmtLocal : null) || Store.get(STMT_ID); return d && d.lines ? d : null; };
+const statementLineEntry = l => ({ amount: l.a, date: l.d, direction: l.dir || null, narration: l.n, raw: `${l.n} ${(l.k || []).join(' ')}` });
+// everything both screens show, worked out from the saved statement and today's claims and payments
+function reconState() {
+  const doc = statementDoc(), claims = Store.all('claim'), pays = Store.all('pay');
+  // approvals of the last month are shown whatever happens to the statement; the matching follows the statement
+  const since = addDays(today(), -31), recent = c => String(c.reconciledAt || '').slice(0, 10) >= since;
+  if (!doc && !claims.some(c => c.status === 'approved' && recent(c))) return null;
+  const lines = doc ? doc.lines : [], entries = lines.map(statementLineEntry);
+  const m = matchRentClaims(entries, doc ? claims.filter(c => c.status === 'pending') : [], pays);
+  const at = new Map(); lines.forEach((l, i) => { for (const k of l.k || []) { const x = k.replace(/^0+/, ''); if (!at.has(x)) at.set(x, i); } });
+  const lineOf = c => { const i = at.get(refKey(c.utr)); return i === undefined ? null : { i, ...entries[i] }; };
+  const approved = claims.filter(c => c.status === 'approved' && (lineOf(c) || recent(c))).map(c => {
+    const row = lineOf(c), received = c.received || c.amount;
+    return { claim: c, row, received, diff: round2(received - c.amount) };
+  });
+  // money received that no resident has claimed and no payment records
+  const known = new Set([...claims.map(c => refKey(c.utr)), ...pays.filter(p => !p.reversed && !p._del).map(p => refKey(p.ref))].filter(Boolean));
+  const suggested = new Set(m.utr.map(x => entries.indexOf(x.row)));
+  const unmatched = entries.map((e, i) => ({ ...e, i })).filter(e => e.direction === 'CR' && e.amount > 0 && !lines[e.i].used && !suggested.has(e.i) && !(lines[e.i].k || []).some(k => known.has(k.replace(/^0+/, ''))));
+  return { ...m, approved, unmatched, lineOf, name: doc ? doc.name : '', ts: doc ? doc.ts : '', credits: doc ? doc.credits : 0 };
+}
+// a credit nobody claimed, entered by the owner against a resident
+// remove every uploaded statement (approved payments stay)
+function clearStatement() {
+  stmtLocal = null;
+  if (Store.get(STMT_ID)) Store.remove(STMT_ID);
+}
+// Which bills a payment is for: rent account, electricity account, or everything.
+const claimBills = c => openInv(c.resId).filter(i => !(c.payKind === 'elec' || c.payKind === 'rent') || (i.type === 'electricity') === (c.payKind === 'elec'));
+const claimKindLabel = c => (c.payKind === 'elec' ? 'Electricity' : c.payKind === 'rent' ? 'Rent' : '');
+function recordStatementCredit(i, { resId, amount, ref, date }) {
+  const doc = statementDoc(), line = doc && doc.lines[i];
+  if (!line || line.used) throw new AppError('This payment is already processed');
+  if (!(+amount > 0)) throw new AppError('Enter the amount received');
+  const u = utrKey(ref);
+  if (u && Store.all('pay').some(p => !p.reversed && !p._del && utrKey(p.ref) === u)) throw new AppError('This UTR is already recorded as a payment');
+  const pay = recordPayment({ resId, amount: round2(+amount), mode: 'upi', ref: ref || '', date: date && date <= today() ? date : today(), idempotencyKey: `stmt-credit-${u || `${doc.ts}-${i}`}`, note: `Bank statement: ${line.n.slice(0, 60)}` });
+  keepStatement({ ...doc, lines: doc.lines.map((l, k) => (k === i ? { ...l, used: true } : l)) });
+  return pay;
 }
 
 function reconcileBankStatement(statementRows, opts = {}) {
