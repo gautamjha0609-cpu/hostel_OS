@@ -1072,6 +1072,15 @@ async function webhook(req, res) {
     throw new HttpError(401, 'Invalid webhook signature');
   }
 
+  // Plan (subscription) orders ("sub_..."): the gateway is asked again before anything is switched on.
+  // (a Razorpay "payment.captured" names Razorpay's own order first: ours is then in the notes)
+  const noted = provider === 'razorpay' ? String((((rawBody.payload || {}).payment || {}).entity || {}).notes?.order_id || '') : '';
+  const planOrder = [orderId, noted].find(x => /^sub_[0-9a-z]{8,40}$/.test(x));
+  if ((provider === 'cashfree' || provider === 'razorpay') && planOrder) {
+    try { const out = await require('./_plans.js').onWebhook(planOrder); await logWebhook(true); return res.status(200).json(out); }
+    catch (err) { await logWebhook(false, err.message); throw err; }
+  }
+
   // Onboarding-fee orders ("onb_...") have their own ledger and never touch rent invoices.
   if (provider === 'cashfree' && Onb.isOnbOrder(orderId)) {
     try {

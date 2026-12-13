@@ -791,7 +791,9 @@ function verificationActions({ makeUser }) {
     else if ((await ownerHostels(me)).includes(h)) role = 'owner';
     else if (residentRef(me, h).includes(r)) role = 'resident';
     if (!role) throw new HttpError(403, 'Not allowed');
-    const [o] = await rest('resident_onboarding', `?hostel_id=eq.${h}&res_id=eq.${enc(r)}&select=id,hostel_id,res_id,source,registration_status,payment_status,pv_form_status,documents_status,admission_status,fee_amount,fee_frequency,resident_name,resident_email,created_at,admitted_at`);
+    // a check-in still waiting for its fee has no resident row yet: it is found by its application id
+    const by = r.startsWith('signup-') ? 'signup_id' : 'res_id';
+    const [o] = await rest('resident_onboarding', `?hostel_id=eq.${h}&${by}=eq.${enc(r)}&select=id,hostel_id,res_id,source,registration_status,payment_status,pv_form_status,documents_status,admission_status,fee_amount,fee_frequency,resident_name,resident_email,created_at,admitted_at`);
     return { role, o: o || null };
   }
   A.onb_status = async (b, me) => {
@@ -859,11 +861,91 @@ function verificationActions({ makeUser }) {
     return rpc('onboarding_mark_prior_pv', { p_onb: o.id, p_ref: ref, p_actor: me.id, p_role: role === 'super' ? 'super' : role, p_name: actorName(me) });
   };
 
+  /* Owner's check-in where a police verification fee applies: nobody becomes a resident before the
+   * money arrives. The check-in is kept exactly like a QR application ("awaiting_payment", or
+   * "awaiting_approval" for an earlier certificate), so payment, police verification and release
+   * are the same code. `desk` holds what the owner chose (bed, rent, date); the owner's app admits
+   * with it once the application is released. */
+  A.onb_hold = async (b, me) => {
+    const h = uuid(b.hostel_id, 'hostel');
+    const role = me.isSuper ? 'super' : (await ownerHostels(me)).includes(h) ? 'owner' : null;
+    if (!role) throw new HttpError(403, 'Only the owner or manager can check in a resident while the police verification fee applies');
+    const s = await Onb.settingsFor(h);
+    if (!s || !s.enabled || !s.fee_enabled || !s.pv_required) throw new HttpError(400, 'There is no police verification fee for this PG');
+    const app = String(b.app || '');
+    if (!/^[a-f0-9]{32}$/.test(app)) throw new HttpError(400, 'Invalid application');
+    const e = b.entry || {}, desk = b.desk || {};
+    const name = str(e.name, 80), phone = cleanPhone(e.phone);
+    if (!name) throw new HttpError(400, 'Name is required');
+    if (!phone) throw new HttpError(400, 'Enter a 10-digit mobile number');
+    if (!e.email || !isValidEmail(e.email)) throw new HttpError(400, 'A valid email address is required');
+    if (!desk.roomId || !desk.bed || JSON.stringify(desk).length > 20000) throw new HttpError(400, 'Choose a room and bed');
+    const who = { name, phone, guardian: str(e.guardian, 80), guardianPhone: cleanPhone(e.guardianPhone) || '', guardianRelation: str(e.guardianRelation, 20),
+      email: str(e.email, 120), college: str(e.college, 120), idNo: str(e.idNo, 40), address: str(e.address, 240), lang: e.lang === 'hi' ? 'hi' : 'en' };
+    const where = `?hostel_id=eq.${h}&kind=eq.signup`;
+    const ensure = id => rpc('onboarding_ensure', { p_hostel: h, p_res: null, p_signup: id, p_source: 'owner', p_name: name, p_phone: phone, p_email: who.email });
+    // the same person sent again (the screen was closed and Check in pressed once more): the waiting one is updated
+    const [old] = await rest('docs', `${where}&deleted=eq.false&data->>phone=eq.${phone}&data->>status=in.(awaiting_payment,awaiting_approval)&select=id,data&order=updated_at.desc&limit=1`);
+    if (old) {
+      await rest('docs', `${where}&id=eq.${enc(old.id)}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...old.data, ...who, desk } } });
+      await ensure(old.id);
+      return { ok: true, res_id: old.id, prior: old.data.status === 'awaiting_approval' };
+    }
+    let prior = null;
+    const dir = `${h}/signup/${app}/`;
+    const own = p => typeof p === 'string' && p.startsWith(dir) && /^[\w./-]{1,200}$/.test(p) && !p.includes('..');
+    if (b.prior) {
+      const ref = normRef(b.prior.ref);
+      if (!ref) throw new HttpError(400, 'Enter the police verification reference ID (4-40 letters, digits, / - . _)');
+      if (!own(b.prior.path) || !b.prior.path.startsWith(dir + 'prior-certificate-')) throw new HttpError(400, 'Upload the police verification certificate');
+      prior = { ref, path: b.prior.path };
+    }
+    const form = cleanForm(b.form, !prior);
+    const at = new Date().toISOString(), date = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10), id = 'signup-' + app;
+    const docs = (Array.isArray(e.docs) ? e.docs : []).filter(d => d && own(d.path)).slice(0, 8).map(d => ({ type: str(d.type, 60) || 'Document', path: d.path, ts: at }));
+    const data = { status: prior ? 'awaiting_approval' : 'awaiting_payment', ...who, docs,
+      pv: { refNo: prior ? prior.ref : '', state: str(e.pvState, 8), self: !!prior, ...(prior ? { prior: true } : {}) }, date, ts: at, desk };
+    await rest('docs', '', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: [{ hostel_id: h, id, kind: 'signup', data, day: date, res_id: null, room_id: null, deleted: false }] });
+    try {
+      const o = await ensure(id);
+      const [v] = await rest('resident_police_verifications', `?onboarding_id=eq.${o.id}&select=id`);
+      if (v) {
+        const by = { p_actor: me.id, p_role: role, p_name: actorName(me) };
+        await rpc('pv_submit_form', { p_ver: v.id, p_form: form, ...by, p_final: true });
+        const seen = new Set();
+        for (const d of docs) {
+          const code = /aadha?ar/i.test(d.type) ? (/back/i.test(d.type) ? 'aadhaar_back' : 'aadhaar_front') : /photo/i.test(d.type) ? 'photo' : 'other_id';
+          if (seen.has(code) && code !== 'other_id') continue;
+          seen.add(code);
+          await rpc('pv_doc_register', { p_ver: v.id, p_hostel: h, p_type: code, p_path: d.path, ...by }).catch(err => console.warn('[desk] paper not registered:', err.message));
+        }
+        if (prior) {
+          await rpc('pv_doc_register', { p_ver: v.id, p_hostel: h, p_type: 'prior_certificate', p_path: prior.path, ...by });
+          await rpc('onboarding_mark_prior_pv', { p_onb: o.id, p_ref: prior.ref, ...by });
+        }
+      }
+    } catch (err) {
+      console.error('[desk] check-in could not be held:', err.message);
+      await rest('docs', `${where}&id=eq.${enc(id)}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: { data: { ...data, status: 'error' } } }).catch(() => {});
+      throw new HttpError(502, 'The check-in could not be saved. Please try again in a minute.');
+    }
+    return { ok: true, res_id: id, prior: !!prior };
+  };
   A.onb_link = async (b, me, req) => {
     const { o } = await onbFor(me, b.hostel_id, b.res_id);
     if (!o) throw new HttpError(404, 'No onboarding for this resident');
     const token = await Onb.issueToken(o.id);
-    return { url: Onb.payLink(baseUrl(req), o.id, token), amount: o.fee_amount };
+    const mode = await Onb.payMode();
+    return { url: Onb.payLink(baseUrl(req), o.id, token), amount: o.fee_amount, manual: mode.manual, upi: mode.manual ? mode.upi : undefined };
+  };
+  // Manual UPI collected at the desk: the same UTR the resident's own pay page sends, for the Super Admin to approve
+  A.onb_utr = async (b, me) => {
+    const { o } = await onbFor(me, b.hostel_id, b.res_id);
+    if (!o) throw new HttpError(404, 'No onboarding for this resident');
+    const p = await Onb.getOrder(b.order_id);
+    if (!p || p.onboarding_id !== o.id) throw new HttpError(404, 'Payment not found');
+    try { return await Onb.submitUtr(p.id, b.utr); }
+    catch (e) { throw e.status && e.status < 500 ? e : new HttpError(400, String(e.message || 'Could not save the UTR').replace(/^.*?:\s*/, '').slice(0, 160)); }
   };
   A.onb_pay = async (b, me, req) => {
     const { o } = await onbFor(me, b.hostel_id, b.res_id);

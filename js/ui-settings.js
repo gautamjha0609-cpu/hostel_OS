@@ -359,16 +359,19 @@ function upiDraftNow() {
   const h = (Store.hostel() || {}).id;
   if (upiDraft && upiDraft.h === h) return upiDraft;
   const p = S().pay || {}, l = upiLists(p);
-  return { h, mode: !p.upiId ? '' : p.multi ? 'diff' : 'same', one: p.upiId || '', rent: l.rent.length ? l.rent : [''], elec: l.elec.length ? l.elec : [''] };
+  return { h, mode: !p.upiId ? '' : p.multi && inPlan('multiupi') ? 'diff' : 'same', one: p.upiId || '', rent: l.rent.length ? l.rent : [''], elec: l.elec.length ? l.elec : [''] };
 }
 function upiIdsCard() {
+  if (!inPlan('upi')) return `<div class="card" style="margin-top:16px" id="upiIds"><h3 style="margin:0 0 4px">${ico('lock', 'sm')} ${esc(t('UPI IDs'))}</h3>
+    <p class="muted sm" style="margin:0 0 10px">${esc(t('Collecting by UPI comes with a higher plan.'))}</p>${btn('Upgrade', 'upgrade', 'data-mod="upi"', 'primary sm')}</div>`;
   const d = upiDraftNow(), p = S().pay || {};
   const input = (kind, i, v, ph) => `<input class="inp upi-id" data-upi="${kind}" data-i="${i}" value="${esc(v)}" placeholder="${ph}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="${esc(t(kind === 'elec' ? 'Electricity UPI ID' : kind === 'rent' ? 'Rent UPI ID' : 'UPI ID'))}">`;
   const qr = (kind, i) => upiQrBtn(`data-act="upitest" data-k="${kind}" data-i="${i}"`, t('Show QR'));
   const list = (kind, title) => `<div class="upi-list"><b class="sm">${esc(t(title))}</b>
     ${d[kind].map((v, i) => `<div class="upi-pick">${input(kind, i, v, kind === 'rent' ? 'rent@okicici' : 'electricity@okicici')}${qr(kind, i)}${d[kind].length > 1 ? `<button type="button" class="btn sm ghost upi-qr" data-act="upidel" data-k="${kind}" data-i="${i}" aria-label="${esc(t('Remove'))}">${ico('x', 'sm')}</button>` : ''}</div>`).join('')}
     <button type="button" class="btn sm" data-act="upiadd" data-k="${kind}">${ico('plus', 'sm')} ${esc(t('Add'))}</button></div>`;
-  const pick = (m, label) => `<button type="button" class="${d.mode === m ? 'on' : ''}" aria-pressed="${d.mode === m}" data-act="upimode" data-m="${m}">${esc(t(label))}</button>`;
+  const pick = (m, label) => (m === 'diff' && !inPlan('multiupi') ? `<button type="button" data-act="upgrade" data-mod="multiupi">${ico('lock', 'sm')} ${esc(t(label))}</button>`
+    : `<button type="button" class="${d.mode === m ? 'on' : ''}" aria-pressed="${d.mode === m}" data-act="upimode" data-m="${m}">${esc(t(label))}</button>`);
   return `<div class="card" style="margin-top:16px" id="upiIds">
     <h3 style="margin:0 0 4px">${ico('rupee', 'sm')} ${esc(t('UPI IDs'))}</h3>
     <p class="muted sm" style="margin:0 0 10px">${esc(t('Do rent and electricity use the same UPI ID?'))}</p>
@@ -427,7 +430,7 @@ A.upisave = () => {
 const upiSetupDone = (p = S().pay || {}) => !!(p.upiSetup || Object.keys(p.floorUpi || {}).length || Object.keys(p.roomUpi || {}).length);
 function upiPlanCard() {
   const p = S().pay || {};
-  if (!p.multi) return '';   // one UPI ID for everything: nothing to assign
+  if (!p.multi || !inPlan('multiupi')) return '';   // one UPI ID for everything: nothing to assign
   const blocks = upiBlocks(), done = upiSetupDone(p), missing = upiMissing();
   const head = title => `<h3 style="margin:0">${ico('home', 'sm')} ${esc(t(title))}</h3>`;
   if (!blocks.length) return `<div class="card" style="margin-top:16px">${head('Assign UPI IDs to rooms')}<p class="muted sm">${esc(t('Add your rooms first (Rooms & Beds).'))}</p></div>`;
@@ -1062,7 +1065,7 @@ const SETTINGS_PAGES = {
         li({ icon: 'userplus', ic: on ? 'ok' : 'mute', t: t(on ? 'Self check-in is on' : 'Self check-in is off'),
             d: t('Name, ID and documents'), chev: false,
             end: `<label class="sw"><input type="checkbox" data-joinsw ${on ? 'checked' : ''} aria-label="${esc(t('Self check-in'))}"><span></span></label>` }),
-        li({ icon: 'qr', ic: 'teal', t: t('Registration QR'), d: t('Print or send on WhatsApp'), act: 'joinqr' }),
+        li({ icon: 'qr', ic: 'teal', t: t('Registration QR'), d: t('Print or share the link'), act: 'joinqr' }),
         li({ icon: 'inbox', ic: n ? 'warn' : 'mute', t: t('Waiting to be admitted'),
             d: n ? t('{n} applications', { n }) : t('Nothing waiting'),
             act: 'go', attrs: 'data-to="residents"', end: n ? badge(String(n), 'warn') : '' }),
@@ -1182,10 +1185,20 @@ A.joinqr = async () => {
   if (!isAdmin()) return toast('Only the owner or manager can manage this QR', 'bad');
   if (!joinKey()) await Store.saveSettings({ join: { on: true, key: newQrKey() } });
   if (typeof qrcode !== 'function') await loadScript('/vendor/qrcode.js').catch(() => {});
-  qrSheet('Registration QR', joinUrl(), 'Scan to apply', { copy: 'joinqrcopy', html: `${btn('Print', 'print', '', '', 'download')}${btn('WhatsApp', 'joinqrwa', '', 'wa', 'wa')}` });
+  qrSheet('Registration QR', joinUrl(), 'Scan to apply', { copy: 'joinqrcopy', html: `${btn('Print', 'print', '', '', 'download')}${btn('Share', 'joinqrshare', '', 'primary', 'share')}` });
 };
 A.joinqrcopy = async () => { try { await navigator.clipboard.writeText(joinUrl()); toast('Link copied'); } catch (e) { sheet('Link', `<pre class="pre-wrap">${esc(joinUrl())}</pre>`); } };
-A.joinqrwa = () => { waOpen('', `${t('Hello')},\n\n${t('Please fill in your details for')} *${hostelName()}* ${t('using this link')}:\n${joinUrl()}\n\n${t('Regards')},\n${hostelName()}`, 'Send the form'); };
+// the phone's own share sheet, so the owner picks the app and the person; where there is none, a small one of ours
+A.joinqrshare = async () => {
+  const url = joinUrl(), text = `${t('Hello')},\n\n${t('Please fill in your details for')} *${hostelName()}* ${t('using this link')}:\n${url}\n\n${t('Regards')},\n${hostelName()}`;
+  if (navigator.share) { try { await navigator.share({ title: hostelName(), text }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  shareMenu(url, text);
+};
+function shareMenu(url, text) {
+  const q = encodeURIComponent, tile = (href, icon, cls, label) => `<a class="shm-t" href="${esc(href)}" target="_blank" rel="noopener"><i class="${cls}">${ico(icon)}</i><span>${esc(t(label))}</span></a>`;
+  sheet('Share', `<div class="shm">${tile(`https://wa.me/?text=${q(text)}`, 'wa', 'wa', 'WhatsApp')}${tile(`https://t.me/share/url?url=${q(url)}&text=${q(text.replace(url, ''))}`, 'send', 'tg', 'Telegram')}${tile(`sms:?body=${q(text)}`, 'chat', 'sms', 'SMS')}${tile(`mailto:?subject=${q(hostelName())}&body=${q(text)}`, 'mail', 'ml', 'E-mail')}
+    <button type="button" class="shm-t" data-act="joinqrcopy"><i>${ico('copy')}</i><span>${esc(t('Copy link'))}</span></button></div>`);
+}
 document.addEventListener('change', async e => {
   if (!e.target.hasAttribute || !e.target.hasAttribute('data-accsw')) return;
   const want = e.target.checked, cur = clone(S().accessories || {});

@@ -16,7 +16,7 @@ const wfSuper = { when: () => isSuper() && !ctx().hostelId };
 const WF = {
   call(action, payload = {}) { return CLOUD ? Backend.admin(action, payload) : DemoWF.run(action, payload); },
 };
-const wf = { s: {}, sel: new Map(), last: {}, refDraft: {} };
+const wf = { s: {}, sel: new Map(), last: {}, refDraft: {}, paid: new Set(), due: new Map() };
 
 /* ---------------------------------------------------------------- "police verification already done"
  * Certificate rules (the server checks them again): a photo (JPG / PNG / WebP; HEIC only where the
@@ -52,11 +52,14 @@ const PV_REF_RE = /^[A-Z0-9][A-Z0-9 /._-]{3,39}$/;
 const pvRefNorm = v => { const r = String(v || '').trim().replace(/\s+/g, ' ').toUpperCase(); return PV_REF_RE.test(r) && r.replace(/[^A-Z0-9]/g, '').length >= 4 ? r : null; };
 // Is central onboarding with police verification on for the open PG? Asked once per PG (owner screens).
 function wfOnbPrefetch() {
-  const h = ctx().hostelId; if (!h || !isAdmin() || (wf.onbFor === h && Date.now() - (wf.onbAt || 0) < 60e3)) return;
+  const h = ctx().hostelId; if (!h || !isAdmin() || (wf.onbFor === h && Date.now() - (wf.onbAt || 0) < 60e3)) return wf.onbLoad;
+  if (wf.onbFor !== h) wf.onbOn = undefined;
   wf.onbFor = h; wf.onbAt = Date.now();
-  WF.call('onb_settings_get').then(rows => { const r = rows.find(x => x.hostel_id === h) || rows.find(x => !x.hostel_id); wf.onbOn = !!(r && r.enabled && r.pv_required !== false); wf.onbFee = r && r.enabled && r.fee_enabled ? Number(r.amount) : 0; }).catch(() => { wf.onbOn = false; wf.onbFee = 0; });
+  wf.onbLoad = WF.call('onb_settings_get').then(rows => { const r = rows.find(x => x.hostel_id === h) || rows.find(x => !x.hostel_id); wf.onbOn = !!(r && r.enabled && r.pv_required !== false); wf.onbFee = r && r.enabled && r.fee_enabled ? Number(r.amount) : 0; }).catch(() => { wf.onbOn = false; wf.onbFee = 0; });
+  return wf.onbLoad;
 }
 const wfOnbOn = () => { wfOnbPrefetch(); return wf.onbOn === true; };
+const wfOnbKnown = () => !isAdmin() || !ctx().hostelId || (wf.onbFor === ctx().hostelId && wf.onbOn !== undefined);
 // Owner side: the certificate + reference for one resident (manual check-in, or later from the onboarding list).
 async function onbPriorSubmit(resId, ref, prep, hostelId = ctx().hostelId) {
   if (!CLOUD) return WF.call('onb_prior_pv', { hostel_id: hostelId, res_id: resId, ref_no: ref, demo: { mime: prep.mime, data: prep.blob.size < 600e3 ? await fileToDataURL(prep.blob) : null } });
@@ -118,27 +121,208 @@ async function wfWhenSaved(fn) {
     catch (e) { if (!/not saved yet|No onboarding/i.test(e.message) || i >= 4) throw e; await new Promise(r => setTimeout(r, 1500)); await Store.flush().catch(() => {}); }
   }
 }
-async function onbAfterCheckIn(resId, { form, prior, phone }) {
+async function onbAfterCheckIn(resId, { form, prior, phone, email, after }) {
   const hostel_id = ctx().hostelId;
   try { await wfWhenSaved(() => WF.call('onb_checkin_form', { hostel_id, res_id: resId, form, prior: !!prior })); }
   catch (e) { if (e.status !== 409) toast(t('Resident saved, but the police verification form was not: {m}', { m: e.message }), 'bad'); }
   if (prior) return onbPriorAfterCheckIn(resId, prior.ref, prior.prep);
-  if (wf.onbFee) return onbShowPayQr(resId, phone);
+  if (wf.onbFee) return onbShowPayQr(resId, phone, { email, after });
 }
-// The onboarding fee QR for the resident to scan right at the desk (or the link on WhatsApp).
-async function onbShowPayQr(resId, phone) {
+/* ---------------------------------------------------------------- check-in that waits for its fee
+ * The owner's check-in is kept on the server like a QR application. The person becomes a resident
+ * (bed, bills, login) only once the server has released it: fee paid, or certificate approved. */
+const deskWaiting = () => signups().filter(a => a.desk && ['awaiting_payment', 'awaiting_approval'].includes(a.status)).sort(by('ts', -1));
+function deskWaitingList() {
+  const list = isAdmin() ? deskWaiting() : [];
+  if (!list.length) return '';
+  return group(t('Not added yet ({n})', { n: list.length }), list.map(a => li({
+    icon: 'clock', ic: 'warn', t: a.name,
+    d: `${a.phone} · ${t(a.status === 'awaiting_payment' ? 'Waiting for the payment' : 'Waiting for the certificate approval')}`,
+    act: a.status === 'awaiting_payment' ? 'deskqr' : '', attrs: `data-id="${a.id}"`, chev: a.status === 'awaiting_payment',
+    end: a.status === 'awaiting_payment' ? badge('Show QR', 'acc') : '',
+  })).join(''), t('They are added by themselves as soon as the payment is received.'));
+}
+// Returns an error sentence for the form, or { open() } which shows the payment screen.
+async function deskHold({ entry, desk, form, prior, files }) {
+  const hostel_id = ctx().hostelId;
+  const app = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  let out;
+  try {
+    const docs = [];
+    let cert = null;
+    if (Files.ready()) {
+      for (const f of files) docs.push(await Files.upload(f.file, 'signup', app, f.type));
+      if (prior) {
+        const ext = { 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[prior.prep.mime] || 'jpg';
+        const path = `${hostel_id}/signup/${app}/prior-certificate-${app.slice(0, 8)}.${ext}`;
+        await Files.put(path, prior.prep.blob);
+        cert = { ref: prior.ref, path };
+      }
+    } else if (CLOUD) return t('The documents cannot be uploaded right now. Try again in a minute.');
+    else if (prior) cert = { ref: prior.ref, path: '' };
+    out = await WF.call('onb_hold', { hostel_id, app, entry: { ...entry, docs }, desk, form, prior: cert });
+    await Store.sync().catch(() => {});
+  } catch (e) { return e.message; }
+  if (out.prior) return { open: () => toast(t('Saved. {n} is added after the certificate is approved.', { n: entry.name }), 'ok') };
+  return { open: () => onbShowPayQr(out.res_id, entry.phone, { email: entry.email }) };
+}
+// Adds the person the server has released. `deskFailed` stops a second try; the owner then admits by hand.
+async function deskAdmit(id) {
+  const a = Store.get(id);
+  if (deskAdmit.busy || !isAdmin() || !a || !a.desk || a.status !== 'pending' || a.deskFailed) return null;
+  deskAdmit.busy = true;
+  try {
+    const d = a.desk;
+    const r = admitSignup(id, { roomId: d.roomId, bed: d.bed, rent: d.rent, deposit: d.deposit || 0, checkIn: d.checkIn, food: d.food, accessories: d.accessories, ...(d.prevRows && d.prevRows[0] ? { firstRent: d.prevRows[0].rent } : {}) });
+    if (!CLOUD) DemoWF.adopt(id, r.id);
+    const login = await finishCheckIn(r, d);
+    return { r, login };
+  } catch (e) {
+    Store.patch(id, { deskFailed: e.message });
+    toast(t('{n} paid but could not be added: {m}. Open the application and give a bed.', { n: a.name, m: e.message }), 'bad');
+    return null;
+  } finally { deskAdmit.busy = false; }
+}
+// Payments that arrived while the screen was closed (or a UPI payment approved later).
+async function deskSweep() {
+  if (!isAdmin() || ($('#modalRoot') && $('#modalRoot').innerHTML)) return;
+  for (const a of signups().filter(x => x.desk && x.status === 'pending' && !x.deskFailed)) {
+    const out = await deskAdmit(a.id);
+    if (!out) continue;
+    toast(t('Fee received: {n} is added', { n: out.r.name }), 'ok', { label: 'Open', run: () => go('residents/' + out.r.id) });
+    render();
+  }
+}
+// The payment just arrived on the open screen: fetch the released application and add the resident.
+async function deskDone(P) {
+  for (let i = 0; i < 5; i++) {
+    await Store.sync().catch(() => {});
+    if ((Store.get(P.resId) || {}).status === 'pending') break;
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  const out = await deskAdmit(P.resId);
+  if (!out) return;
+  P.added = out.r.name;
+  P.after = () => {
+    go('residents/' + out.r.id);
+    if (S().wa.auto) waOpen(out.r.phone, welcomeMessage(resById(out.r.id), out.login), 'Send welcome');
+  };
+}
+A.deskqr = el => { const a = Store.get(el.dataset.id); if (a) onbShowPayQr(a.id, a.phone, { email: a.email }); };
+A.deskcancel = async () => {
+  const P = wf.pay; if (!P || !P.held || P.state !== 'wait') return;
+  await onbPayCheck(P);
+  if (P.state !== 'wait') return;
+  Store.patch(P.resId, { status: 'rejected', why: 'Check-in cancelled before payment', rejectedOn: today() });
+  P.after = null; closeModal(); render(); toast(t('Check-in cancelled'));
+};
+/* ---------------------------------------------------------------- collecting the fee at the desk
+ * The resident scans the owner's screen and pays on their own phone; the screen follows the payment
+ * and ends on the same thank-you the self check-in shows. Only the server says that money arrived:
+ * a gateway payment is asked about with the gateway, a manual UPI payment waits for the UTR approval.
+ * `after` (the welcome message) runs when the screen is closed. */
+async function onbShowPayQr(resId, phone, { email = '', after = null } = {}) {
+  const hostel_id = ctx().hostelId;
   let r;
-  try { r = await wfWhenSaved(() => WF.call('onb_link', { hostel_id: ctx().hostelId, res_id: resId })); }
-  catch (e) { return toast(t('Fee QR not ready: {m}. Open Police verification to send the pay link.', { m: e.message }), 'bad'); }
-  const msg = t('Please pay your HostelOS onboarding fee of {a} to complete your registration: {u}', { a: inr(r.amount || 0), u: r.url });
+  try {
+    r = await wfWhenSaved(() => WF.call('onb_link', { hostel_id, res_id: resId }));
+    const P = wf.pay = { hostel_id, resId, held: resId.startsWith('signup-'), phone, email, after, url: r.url, amount: Number(r.amount) || 0, demo: !!r.demo, manual: !!r.manual, upi: r.upi || null, orderId: '', utr: '', state: 'wait', polls: 0 };
+    // a manual UPI payment has no gateway page: its order is opened now, so the UTR has somewhere to go
+    if (P.manual) {
+      const o = await WF.call('onb_pay', { hostel_id, res_id: resId });
+      if (o.already_paid || o.not_required) P.state = 'paid';
+      else { P.orderId = o.order_id; P.amount = Number(o.amount) || P.amount; if (o.utr_pending) { P.state = 'utr'; P.utr = o.utr || ''; } }
+    }
+  } catch (e) {
+    toast(resId.startsWith('signup-') ? t('Fee QR not ready: {m}. Open it again from Residents, under Not added yet.', { m: e.message }) : t('Fee QR not ready: {m}. Open Police verification to send the pay link.', { m: e.message }), 'bad');
+    if (after) after(); return;
+  }
+  const msg = t('Please pay your HostelOS onboarding fee of {a} to complete your registration: {u}', { a: inr(wf.pay.amount), u: r.url });
   wf.payMsg = { phone, msg, url: r.url };
-  sheet(t('Onboarding fee · {a}', { a: inr(r.amount || 0) }), `<div style="text-align:center">
-      <div class="onbqr">${qrSvg(r.url, 6)}</div>
-      <p style="margin:10px 0 4px"><b>${esc(t('Ask the resident to scan this QR with their phone and pay {a}.', { a: inr(r.amount || 0) }))}</b></p>
-      <p class="hint">${esc(t('The resident is admitted only after the payment is verified with the bank. The QR stays valid for 30 days.'))}</p>
-      ${r.demo ? `<div class="note warn">${esc(t('Demo mode: no money is taken.'))}</div>` : ''}</div>`,
-    { foot: `${phone ? btn('Send on WhatsApp', 'onbpaywa', '', '', 'wa') : ''}${btn('Copy link', 'onbpaycopy', '', '', 'copy')}${btn('Done', 'close', '', 'primary')}` });
+  if (wf.pay.state === 'wait' && !wf.pay.held) { wf.due.set(resId, wf.pay.amount); render(); }
+  if (wf.pay.held && wf.pay.state === 'paid') await deskDone(wf.pay);
+  onbPayDraw(wf.pay);
+  if (wf.pay.state === 'wait') onbPayLater(wf.pay);
 }
+const onbUpiLink = P => `upi://pay?pa=${encodeURIComponent((P.upi || {}).id || '')}&pn=${encodeURIComponent((P.upi || {}).name || 'RahoMate')}&am=${P.amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent('PV fee ' + String(P.orderId).slice(-6))}`;
+function onbPayDraw(P) {
+  const amount = inr(P.amount), waiting = `<p class="onbwait" id="onbWait"><i class="onbspin"></i> ${esc(t('Waiting for the payment…'))}</p>`;
+  let title = t('Onboarding fee · {a}', { a: amount }), body, foot;
+  if (P.state === 'paid' || P.state === 'utr') {
+    const paid = P.state === 'paid';
+    title = paid ? t('Payment received') : t('Payment details received');
+    body = `<div class="onbok">${ico('check')}</div>
+      <p class="onbthanks">${esc(paid ? t('Thank you! The payment of {a} has been received. Police verification has started and is completed within 3 weeks.', { a: amount }) : t('Thank you! The payment is checked first. Police verification starts once it is approved.'))}</p>
+      ${P.added ? `<p class="onbthanks"><b>${esc(t('{n} is now a resident.', { n: P.added }))}</b></p>` : P.held && !paid ? `<p class="onbthanks">${esc(t('The resident is added after this payment is approved.'))}</p>` : ''}
+      ${!paid && P.utr ? `<p class="hint">UTR: <b>${esc(P.utr)}</b></p>` : ''}
+      ${P.email ? `<p class="hint">${esc(paid ? t('A confirmation e-mail with the invoice goes to {e}.', { e: P.email }) : t('The confirmation e-mail with the invoice goes to {e} after approval.', { e: P.email }))}</p>` : ''}`;
+    foot = btn('Done', 'close', '', 'primary block');
+  } else if (P.manual) {
+    body = `<div class="onbqr">${qrSvg(onbUpiLink(P), 6)}</div>
+      <p><b>${esc(t('Ask the resident to scan this QR with any UPI app and pay {a}.', { a: amount }))}</b></p>
+      <p class="hint">UPI ID: <b>${esc((P.upi || {}).id || '')}</b></p>
+      <label class="f" for="onbUtr">${esc(t('After paying, type the UTR / transaction ID'))}</label>
+      <input class="inp" id="onbUtr" maxlength="30" autocomplete="off" placeholder="412345678901">
+      <p class="bad-t" id="onbUtrMsg"></p>`;
+    foot = `${btn('Later', 'close')}${btn('Submit UTR', 'onbutr', '', 'primary')}`;
+  } else {
+    body = `<p><b>${esc(t('Ask the resident to scan this QR with their phone and pay {a}.', { a: amount }))}</b></p>
+      <div class="onbqr">${qrSvg(P.url + '&go=1', 6)}</div>
+      ${waiting}
+      <p class="hint">${esc(t('This screen changes by itself after the payment. The QR stays valid for 30 days.'))}</p>
+      ${P.demo ? `<div class="note warn">${esc(t('Demo mode: no money is taken.'))} ${btn('Mark as paid (demo)', 'onbdemopaid', '', 'sm')}</div>` : ''}`;
+    foot = `${P.phone ? btn('Send on WhatsApp', 'onbpaywa', '', '', 'wa') : ''}${btn('Copy link', 'onbpaycopy', '', '', 'copy')}${btn('Check now', 'onbcheck', '', 'primary')}`;
+  }
+  if (P.held && P.state === 'wait') {
+    body = `<div class="note warn">${esc(t('The resident is added only after the payment.'))}</div>${body}`;
+    foot = btn('Cancel check-in', 'deskcancel', '', 'ghost') + foot;
+  }
+  sheet(title, `<div class="onbpay" id="onbPay">${body}</div>`, { foot });
+  if (P.after) modalOnClose = () => { const f = P.after; P.after = null; if (f) f(); };
+}
+// on the owner's resident page while the fee is still due (the database keeps r.onboarding up to date)
+function onbFeeCard(r) {
+  // the database's note reaches this device with the next sync; a fee asked for just now is known before that
+  const o = r.onboarding || (wf.due.has(r.id) ? { payment: 'pending', fee: wf.due.get(r.id) } : null);
+  if (!isAdmin() || r.status === 'left' || !o || o.payment !== 'pending' || !(Number(o.fee) > 0) || wf.paid.has(r.id)) return '';
+  return `<div class="card" style="margin-top:14px"><h3>${ico('shield', 'sm')} ${esc(t('Police verification fee'))}: ${inr(o.fee)}</h3><p class="muted sm">${esc(t('Not paid yet. Show the QR and the resident pays on their own phone.'))}</p>${btn('Collect fee', 'onbcollect', `data-res="${esc(r.id)}" data-p="${esc(phone10(r.phone) || '')}" data-e="${esc(r.email || '')}"`, 'primary block', 'qr')}</div>`;
+}
+const onbPayOpen = P => wf.pay === P && !!document.getElementById('onbPay');
+// asks every few seconds while the screen is open, for about ten minutes
+function onbPayLater(P) {
+  clearTimeout(P.timer);
+  P.timer = setTimeout(async () => { if (!onbPayOpen(P) || P.state !== 'wait') return; await onbPayCheck(P); if (++P.polls < 120 && P.state === 'wait') onbPayLater(P); }, 5000);
+}
+async function onbPayCheck(P) {
+  try {
+    const s = await WF.call('onb_status', { hostel_id: P.hostel_id, res_id: P.resId });
+    let paid = !!s.onboarding && ['paid', 'waived'].includes(s.onboarding.payment_status);
+    // the gateway is asked too: the screen must not depend on its webhook having arrived
+    const open = !paid && !P.manual && (s.payments || []).find(p => ['created', 'pending', 'failed', 'cancelled'].includes(p.status));
+    if (open) paid = ['paid', 'duplicate'].includes((await WF.call('onb_verify', { order_id: open.id })).status);
+    if (paid && P.state !== 'paid' && onbPayOpen(P)) {
+      P.state = 'paid'; wf.paid.add(P.resId); wf.due.delete(P.resId); wfDrop();
+      if (P.held) await deskDone(P);
+      render(); onbPayDraw(P);
+    }
+  } catch (e) { /* offline or busy: the next round asks again */ }
+}
+A.onbcheck = async () => {
+  const P = wf.pay; if (!P || !onbPayOpen(P)) return;
+  await onbPayCheck(P);
+  if (P.state === 'wait') toast(t('Not paid yet'));
+};
+A.onbutr = async () => {
+  const P = wf.pay, inp = document.getElementById('onbUtr'), msg = document.getElementById('onbUtrMsg'); if (!P || !inp) return;
+  const utr = String(inp.value || '').replace(/\s/g, '').toUpperCase();
+  if (!/^[A-Z0-9]{6,30}$/.test(utr)) { msg.textContent = t('Enter the UTR / transaction ID from the UPI app (usually 12 digits).'); return; }
+  try {
+    const out = await WF.call('onb_utr', { hostel_id: P.hostel_id, res_id: P.resId, order_id: P.orderId, utr });
+    P.utr = out.utr || utr; P.state = out.result === 'already_paid' ? 'paid' : 'utr'; wfDrop(); render(); onbPayDraw(P);
+  } catch (e) { msg.textContent = e.message; }
+};
+A.onbdemopaid = async () => { const P = wf.pay; if (!P || !P.demo || CLOUD) return; await WF.call('onb_demo_paid', { hostel_id: P.hostel_id, res_id: P.resId }); await onbPayCheck(P); };
+A.onbcollect = el => onbShowPayQr(el.dataset.res, el.dataset.p || '', { email: el.dataset.e || '' });
 A.onbpaywa = () => { const m = wf.payMsg; if (m && typeof waOpen === 'function') waOpen(m.phone, m.msg, 'Send pay link'); };
 A.onbpaycopy = async () => { const m = wf.payMsg; if (!m) return; try { await navigator.clipboard.writeText(m.url); toast(t('Link copied'), 'ok'); } catch (e) { toast(m.url); } };
 
@@ -986,7 +1170,7 @@ PAGES['pv-dash'] = {
           { h: 'Steps', f: o => `<div class="row wrap" style="gap:4px">${stepBadge(o.registration_status === 'complete', o.res_id ? 'Bed given' : 'Needs a bed')}${stepBadge(['paid', 'waived', 'waived_prior_pv', 'not_required'].includes(o.payment_status), ({ paid: 'Fee paid', pending: 'Fee pending', waived_prior_pv: 'No fee: prior PV' })[o.payment_status] || 'No fee')}${stepBadge(o.pv_form_status !== 'pending', 'PV form')}${stepBadge(o.documents_status !== 'missing', 'Papers')}</div>` },
           { h: 'Admission', f: o => badge(o.admission_status === 'admitted' ? 'Admitted' : o.admission_status === 'cancelled' ? 'Cancelled' : 'Pending', o.admission_status === 'admitted' ? 'ok' : o.admission_status === 'cancelled' ? '' : 'warn') },
           { h: 'Started', f: o => fmtTs(o.created_at) },
-          { h: '', acts: true, f: o => (o.res_id && o.payment_status === 'pending' ? btn('Send pay link', 'onblink', `data-res="${esc(o.res_id)}" data-p="${esc(o.resident_phone || '')}"`, 'sm primary', 'wa') : '') },
+          { h: '', acts: true, f: o => (o.res_id && o.payment_status === 'pending' ? btn('Collect fee', 'onbcollect', `data-res="${esc(o.res_id)}" data-p="${esc(o.resident_phone || '')}"`, 'sm primary', 'qr') + btn('Send pay link', 'onblink', `data-res="${esc(o.res_id)}" data-p="${esc(o.resident_phone || '')}"`, 'sm', 'wa') : '') },
         ], s.data, { key: 'onbl', emptyT: 'No onboarding yet', empty: 'New residents appear here once central onboarding is switched on for your PG.' })}`;
     }
   },
@@ -1035,12 +1219,15 @@ A.rdocpay = async el => {
   const r = meRes(); if (!r) return;
   try {
     const out = await WF.call('onb_link', { hostel_id: ctx().hostelId, res_id: r.id });
-    location.assign(out.url + (el.dataset.type === 'renewal' ? '&type=renewal' : ''));
+    location.assign(out.url + '&go=1' + (el.dataset.type === 'renewal' ? '&type=renewal' : ''));
   } catch (e) { toast(e.message, 'bad'); }
 };
 // The short note on the resident's home screen while onboarding or PV is still open.
 function onbResidentBanner(r) {
   const o = r && r.onboarding, pv = (r && r.pv) || {};
+  if (o && o.status === 'pending' && o.payment === 'pending' && Number(o.fee) > 0) {
+    return `<div class="card"><h3>${ico('shield', 'sm')} ${esc(t('Police verification fee'))}: ${inr(o.fee)}</h3><p class="muted sm">${esc(t('Pay it to complete your registration. You get an e-mail once the payment is verified.'))}</p>${btn(t('Pay {a}', { a: inr(o.fee) }), 'rdocpay', '', 'primary block', 'rupee')}</div>`;
+  }
   if (o && o.status === 'pending') {
     const todo = [o.payment === 'pending' ? t('pay the onboarding fee') : '', o.pvForm === 'pending' ? t('fill the PV form') : '', o.documents === 'missing' ? t('upload your ID papers') : '', o.registration !== 'complete' ? t('wait for the hostel to give you a bed') : ''].filter(Boolean);
     return `<div class="note warn">${ico('alert', 'sm')} <span>${esc(t('Finish your registration: {l}.', { l: todo.join(', ') }))}</span> ${btn('Open', 'go', 'data-to="r-docs"', 'sm primary')}</div>`;
@@ -1151,6 +1338,12 @@ const DemoWF = {
     return o;
   },
   log(v, action, extra = {}) { this.load().logs.push({ id: uid('l'), verification_id: v.id, hostel_id: v.hostel_id, action, actor_role: this.role(), actor_name: Store.me.full_name, internal: false, created_at: nowIso(), ...extra }); },
+  // the resident made from a waiting check-in takes over its records (the database does this in the cloud)
+  adopt(signupId, resId) {
+    const db = this.load();
+    for (const list of [db.onbs, db.vers, db.pays]) for (const x of list) if (x.res_id === signupId) x.res_id = resId;
+    this.save();
+  },
   // the same rules as api/_verification.js, on this browser's data
   stage(v) { return pvStageOf(v, this.load().onbs.find(o => o.id === v.onboarding_id), false); },
   emails(v) { const out = {}; for (const l of this.load().logs.filter(x => x.verification_id === v.id && /^email_/.test(x.action))) out[l.action.slice(6)] = l.created_at; return out; },
@@ -1291,8 +1484,31 @@ const DemoWF = {
         case 'onb_history': return db.pays.filter(p => p.onboarding_id === b.onboarding_id).flatMap(p => [{ event: 'order_created', amount: p.amount, order_id: p.id, created_at: p.created_at, source: 'api' }, { event: 'paid', amount: p.amount, order_id: p.id, gateway_payment_id: p.gateway_payment_id, created_at: p.paid_at, source: p.verified_via }, { event: p.email_status === 'sent' ? 'email_sent' : 'email_failed', order_id: p.id, created_at: p.paid_at, source: 'mail', note: p.email_last_error }]);
         case 'onb_status': { const o = db.onbs.find(x => x.hostel_id === b.hostel_id && x.res_id === b.res_id) || null; if (!o) return { onboarding: null }; return { role, onboarding: o, payments: db.pays.filter(p => p.onboarding_id === o.id), verification: db.vers.find(v => v.onboarding_id === o.id) || null, renewal: null }; }
         case 'onb_list': return db.onbs.filter(o => o.hostel_id === b.hostel_id);
-        case 'onb_link': { const o = db.onbs.find(x => x.hostel_id === b.hostel_id && x.res_id === b.res_id); if (!o) throw new AppError('No onboarding for this resident'); return { url: location.origin + '/pay.html?onb=demo-' + o.id + '&t=demo', amount: o.fee_amount || 0, demo: true }; }
-        case 'onb_pay': throw new AppError('Payments need the cloud version. In demo mode no money is taken.');
+        case 'onb_link': { const o = db.onbs.find(x => x.hostel_id === b.hostel_id && x.res_id === b.res_id); if (!o) throw new AppError('No onboarding for this resident'); const g = db.settings.find(x => !x.hostel_id) || {}, manual = g.pay_mode === 'manual_upi' && !!g.upi_id; return { url: location.origin + '/pay.html?onb=demo-' + o.id + '&t=demo', amount: o.fee_amount || 0, demo: true, manual, upi: manual ? { id: g.upi_id, name: g.upi_name || 'RahoMate' } : null }; }
+        case 'onb_pay': {
+          const g = db.settings.find(x => !x.hostel_id) || {}, o = db.onbs.find(x => x.hostel_id === b.hostel_id && x.res_id === b.res_id);
+          if (!o || g.pay_mode !== 'manual_upi') throw new AppError('Payments need the cloud version. In demo mode no money is taken.');
+          return { manual: true, order_id: 'onb_demo_' + o.id, amount: o.fee_amount || 0 };
+        }
+        case 'onb_hold': {
+          need(['owner', 'super'].includes(role));
+          const waiting = Store.all('signup').find(a => a.desk && a.phone === b.entry.phone && ['awaiting_payment', 'awaiting_approval'].includes(a.status));
+          const id = waiting ? waiting.id : 'signup-' + b.app, status = b.prior ? 'awaiting_approval' : 'awaiting_payment';
+          Store.put('signup', { ...(waiting || {}), ...b.entry, id, status, desk: b.desk, pv: { refNo: b.prior ? b.prior.ref : '', self: !!b.prior }, date: today(), ts: nowIso() });
+          const o = this.ensure(b.hostel_id, id), v = db.vers.find(x => x.onboarding_id === o.id);
+          Object.assign(v, { form: { ...b.form }, form_submitted_at: nowIso(), status: 'documents_pending', updated_at: nowIso() });
+          o.pv_form_status = 'submitted';
+          return { ok: true, res_id: id, prior: status === 'awaiting_approval' };
+        }
+        case 'onb_utr': return { result: 'ok', utr: b.utr };
+        case 'onb_demo_paid': {
+          need(['owner', 'super'].includes(role));
+          const o = this.ensure(b.hostel_id, b.res_id); o.payment_status = 'paid';
+          if (b.res_id.startsWith('signup-')) Store.patch(b.res_id, { status: 'pending' });
+          else Store.patch(b.res_id, { onboarding: { status: 'pending', registration: 'complete', payment: 'paid', pvForm: o.pv_form_status, fee: o.fee_amount } });
+          db.pays.push({ id: 'onb_demo_' + o.id, onboarding_id: o.id, hostel_id: b.hostel_id, res_id: b.res_id, payment_type: 'onboarding', amount: o.fee_amount || 0, status: 'paid', gateway_payment_id: 'DEMO-' + o.id, paid_at: nowIso(), created_at: nowIso(), email_status: 'sent' });
+          return { ok: true };
+        }
         case 'onb_checkin_form': {
           need(['owner', 'super'].includes(role));
           const o = this.ensure(b.hostel_id, b.res_id), v = db.vers.find(x => x.onboarding_id === o.id);
@@ -1300,6 +1516,7 @@ const DemoWF = {
           if (!b.prior) for (const k of ['name', 'father_name', 'gender', 'dob', 'permanent_address', 'police_station', 'district', 'state']) if (!b.form[k]) throw new AppError('Fill in: ' + k.replace(/_/g, ' '));
           Object.assign(v, { form: { ...b.form }, form_submitted_at: nowIso(), status: 'documents_pending', updated_at: nowIso() });
           o.pv_form_status = 'submitted'; this.log(v, 'form_submitted');
+          Store.patch(b.res_id, { onboarding: { status: 'pending', registration: 'complete', payment: o.payment_status, pvForm: 'submitted', fee: o.fee_amount } });
           return { ok: true, verification_id: v.id };
         }
         case 'onb_waive': { need(role === 'super'); const o = db.onbs.find(x => x.id === b.onboarding_id); o.payment_status = 'waived'; return { ok: true }; }

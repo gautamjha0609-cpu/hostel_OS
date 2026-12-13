@@ -312,7 +312,7 @@ const actions = {
     if (role === 'resident') throw new HttpError(403, 'Not allowed');
     await notDemo(id);
     const [h] = await rest('hostels', `?id=eq.${id}&select=modules`);
-    if (h && h.modules && h.modules.automation === false) {
+    if (!(h && h.modules && h.modules.automation === true)) {
       throw new HttpError(403, 'WhatsApp Cloud Automation is turned off by platform admin for this hostel');
     }
     const list = (Array.isArray(b.messages) ? b.messages : []).slice(0, BATCH);

@@ -13,7 +13,7 @@ if (!/const VERSION = '[^']*';/.test(src)) { console.error('sw.js has no VERSION
 fs.writeFileSync(f, src.replace(/const VERSION = '[^']*';/, `const VERSION = '${v}';`));
 console.log('sw.js VERSION =', v);
 
-const htmlFiles = ['index.html', 'pay.html', 'join.html', 'visit.html', 'site.html'];
+const htmlFiles = ['index.html', 'pay.html', 'join.html', 'visit.html', 'site.html', 'cf-pay.html', 'sim.html'];
 for (const hf of htmlFiles) {
   const p = path.join(__dirname, '..', hf);
   if (fs.existsSync(p)) {

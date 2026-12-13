@@ -177,13 +177,14 @@ A.addorg = () => formModal({
     { name: 'ouser', label: 'User ID', required: true, pattern: /^[a-z0-9][a-z0-9._\-]{2,29}$/,
       info: t('Default is their 10-digit mobile number. They can manage all their hostels under this login.') },
     { name: 'opass', label: 'Password', required: true },
-    { name: 'mods', label: 'Modules', type: 'multi', options: OPTIONAL_MODULES.map(k => ({ v: k, l: t(k === 'residentApp' ? 'Resident app' : MOD[k].l) })), value: OPTIONAL_MODULES, full: true },
+    { name: 'plan', label: 'Plan of this hostel', type: 'select', options: planOptions(), value: 'free', full: true, hint: t('Decides which screens are open. Change it any time from the hostel page.') },
   ],
   onChange: loginFollow2('oname', 'ophone', 'ouser', 'opass'),
   onSubmit: async v => {
     if (String(v.opass).length < 6) return 'Password must be at least 6 characters';
     const modules = {};
     const r = await Backend.admin('create_org', { org: { name: v.name, city: v.city, fee: v.fee || 0, max_hostels: v.max_hostels || 1, modules }, hostel: { name: v.hname, city: v.city, address: v.haddr }, owner: { full_name: v.oname, phone: v.ophone, username: v.ouser, password: v.opass } });
+    await assignPlan(r.hostel.id, v.plan, '').catch(e => toast(t('Hostel created, but the plan was not saved: {m}', { m: e.message }), 'bad'));
     closeModal(); adm.data = null; go('admin/' + r.org.id);
     credsSheet(t('{n} can now log in', { n: v.oname.split(' ')[0] }), v.oname, v.ophone, r.owner.username, r.owner.password,
       r.owner.username !== v.ouser ? t('That user ID was taken, so it was given a number — this is the one that works.') : '');
@@ -206,14 +207,15 @@ const LOGIN_CODE_FIELD = (h, cur) => ({ name: 'loginCode', label: 'Short name fo
   hint: t('Logins look like 9876543210.{c}. Small letters and numbers (2-15). Only new logins use it; existing user IDs stay as they are.', { c: cur || 'sks6' }) });
 // One client cannot have two hostels with the same name (case and spacing do not make a new name).
 const sameHostelName = (orgId, name, exceptId) => { const k = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(); return (adm.data.hostels || []).some(h => h.org_id === orgId && h.id !== exceptId && k(h.name) === k(name)); };
-A.addhostel = el => formModal({ title: 'Add hostel', fields: [{ name: 'name', label: 'Hostel / PG name', required: true, plain: true, hint: t('Shown in every message, bill and receipt.') }, { ...LOGIN_CODE_FIELD(null, ''), required: true }, { name: 'city', label: 'City' }, { name: 'address', label: 'Address', full: true }, ...geoFields(), { name: 'warden_phone', label: 'Warden contact number', type: 'tel', maxlength: 10, placeholder: '10-digit mobile' }],
+A.addhostel = el => formModal({ title: 'Add hostel', fields: [{ name: 'plan', label: 'Plan of this hostel', type: 'select', options: planOptions(), value: 'free', full: true }, { name: 'name', label: 'Hostel / PG name', required: true, plain: true, hint: t('Shown in every message, bill and receipt.') }, { ...LOGIN_CODE_FIELD(null, ''), required: true }, { name: 'city', label: 'City' }, { name: 'address', label: 'Address', full: true }, ...geoFields(), { name: 'warden_phone', label: 'Warden contact number', type: 'tel', maxlength: 10, placeholder: '10-digit mobile' }],
   onChange: (v, form) => { const f = form && form.elements && form.elements.loginCode; if (f && !f.dataset.touched && v.name) f.value = loginCodeOf({ name: v.name }); if (f && !f.dataset.wired) { f.dataset.wired = '1'; f.addEventListener('input', () => { f.dataset.touched = '1'; }); } },
   onSubmit: async v => {
     if (sameHostelName(el.dataset.org, v.name)) return t('This client already has a hostel called "{n}". Use a different name.', { n: v.name });
     const code = loginCodeClean(v.loginCode) || loginCodeOf({ name: v.name });
     if (loginCodeTaken(code)) return t('Another hostel already uses "{c}" in its user IDs. Choose a different short name, for example {c}2.', { c: code });
-    const { loginCode, ...rest } = v;
-    await Backend.insert('hostels', { org_id: el.dataset.org, ...rest, lat: coordNum(v.lat), lng: coordNum(v.lng), warden_phone: phone10(v.warden_phone) || null, status: 'active', settings: { loginCode: code } });
+    const { loginCode, plan, ...rest } = v;
+    const made = await Backend.insert('hostels', { org_id: el.dataset.org, ...rest, lat: coordNum(v.lat), lng: coordNum(v.lng), warden_phone: phone10(v.warden_phone) || null, status: 'active', settings: { loginCode: code } });
+    if (made && made.id) await assignPlan(made.id, plan, '').catch(e => toast(t('Hostel created, but the plan was not saved: {m}', { m: e.message }), 'bad'));
     adm.data = null; toast('Hostel added');
   } });
 // Only the four columns a browser is allowed to PATCH on a hostel. Status is the platform
@@ -312,7 +314,7 @@ document.addEventListener('change', async e => {
 const MOD_GROUPS = [
   ['Stay & money', ['electricity', 'expenses']],
   ['Daily operations', ['mess', 'kitchen', 'housekeeping', 'laundry', 'attendance', 'gate', 'complaints']],
-  ['Verification & Inquiries', ['emitra', 'inquiries']],
+  ['Police verification', ['emitra']],
   ['WhatsApp bulk automation', ['automation']],
   ['Team & admin', ['staff', 'notices', 'reports']],
   ['Getting new residents', ['landing']],
@@ -320,7 +322,7 @@ const MOD_GROUPS = [
 ];
 function modNote(k) {
   if (k === 'automation') return t('On: this hostel gets the Automation page and the automatic monthly WhatsApp bill (Meta cost per message). Off: all of it is hidden for the owner and staff; 1-tap WhatsApp still works.');
-  const needs = modNeeds(k).map(modLabel), used = modNeededBy(k).map(modLabel);
+  const needs = modNeeds(k).map(modLabel), used = modNeededBy(k).filter(x => x !== 'inquiries').map(modLabel);
   return [needs.length ? t('Needs {m}', { m: needs.join(', ') }) : '',
     used.length ? t('{m} needs this', { m: used.join(', ') }) : ''].filter(Boolean).join(' · ');
 }
@@ -336,15 +338,19 @@ PAGES['admin-hostel'] = {
     const orgMods = o.modules || {}, mine = h.modules || {};
     const listed = new Set(MOD_GROUPS.flatMap(g => g[1]));
     // only modules that can be switched (laundry stays hidden until the new one is ready)
-    const groups = [...MOD_GROUPS.map(g => [g[0], g[1].filter(k => k !== 'laundry' || LAUNDRY_LIVE)]), ['Other', OPTIONAL_MODULES.filter(k => !listed.has(k))]].filter(g => g[1].length);
-    const on = k => orgMods[k] !== false && mine[k] !== false;
+    // police verification is offered only when it is on for the platform (Plans & pricing); inquiries are handled under Sales
+    const usable = k => (k !== 'laundry' || LAUNDRY_LIVE) && (k !== 'emitra' || planCfg().pvLive) && k !== 'inquiries';
+    const groups = [...MOD_GROUPS.map(g => [g[0], g[1].filter(usable)]), ['Other', OPTIONAL_MODULES.filter(k => !listed.has(k) && usable(k))]].filter(g => g[1].length);
+    const on = k => orgMods[k] !== false && (OPT_IN_MODULES.includes(k) ? mine[k] === true : mine[k] !== false);
     const row = k => {
-      const note = modNote(k);   // no plan lock: the super admin can switch any module on for any hostel
+      // the switch works whatever the plan; a screen outside the plan stays locked for the owner, and that is said here
+      const locked = PLANS.FEATURES.some(f => f[0] === k) && !planCfg().plans[PLANS.planOf(h, today())].mods.includes(k);
+      const note = [locked && on(k) ? t('Locked: not in the {p} plan', { p: planName(PLANS.planOf(h, today())) }) : '', modNote(k)].filter(Boolean).join(' · ');
       return `<div class="li noic"><span class="body"><span class="t">${esc(modLabel(k))}</span>${note ? `<span class="d">${esc(note)}</span>` : ''}</span>
         <span class="end"><label class="sw"><input type="checkbox" data-hmod="${k}" data-h="${id}"
           ${on(k) ? 'checked' : ''} aria-label="${esc(modLabel(k))}"><span></span></label></span></div>`;
     };
-    const offN = OPTIONAL_MODULES.filter(k => !on(k)).length;
+    const offN = groups.flatMap(g => g[1]).filter(k => !on(k)).length;
     const st = statOf(id), mine_ = hostelLogins(h);
     const tab = curTab('admh', 'info');
     return `<div class="row" style="margin:6px 0 10px">${btn(o.name || 'Client', 'go', `data-to="admin/${h.org_id}"`, 'ghost sm', 'back')}</div>
@@ -352,9 +358,10 @@ PAGES['admin-hostel'] = {
       <div class="narrow" style="max-width:760px">
         ${seg('admh', [['info', 'Details'], ['blocks', 'Blocks', (h.blocks || []).length],
           ['res', 'Residents', st.residents || ''], ['mods', 'Modules', offN ? offN + ' off' : ''], ['users', 'Logins', mine_.own.length]], 'info')}
-        ${tab === 'info' ? hostelInfoCard(h, o, st) : ''}
+        ${tab === 'info' ? hostelPlanCard(h) + hostelInfoCard(h, o, st) : ''}
         ${tab === 'blocks' ? blocksCard(h) : ''}
         ${tab === 'mods' ? ''
+          + hostelPlanCard(h)
           + groups.map(([title, keys]) => group(title, keys.map(row).join(''))).join('')
           + about('Core screens — Home, Approvals, Rooms, Residents, Payments and Settings — are always on. Switching a module off hides it for everyone in this hostel; nothing already recorded is deleted, and switching it back on brings it all back.') : ''}
         ${tab === 'res' ? hostelResidentsCard(h) : ''}
@@ -383,12 +390,12 @@ function hostelInfoCard(h, o, st) {
         d: t(h.status === 'active' ? 'Staff and residents can log in' : 'Nobody can log into this hostel'),
         chev: false,
         end: `<label class="sw"><input type="checkbox" data-hstatus="${h.id}" ${h.status === 'active' ? 'checked' : ''} aria-label="${esc(t('Active'))}"><span></span></label>` }),
-      li({ icon: 'bot', ic: (h.modules || {}).automation !== false && (o.modules || {}).automation !== false ? 'ok' : 'mute',
-        t: (h.modules || {}).automation !== false && (o.modules || {}).automation !== false ? t('WhatsApp Cloud Automation: Active') : t('WhatsApp Cloud Automation: Off (1-Tap Manual)'),
+      li({ icon: 'bot', ic: (h.modules || {}).automation === true && (o.modules || {}).automation !== false ? 'ok' : 'mute',
+        t: (h.modules || {}).automation === true && (o.modules || {}).automation !== false ? t('WhatsApp Cloud Automation: Active') : t('WhatsApp Cloud Automation: Off (1-Tap Manual)'),
         d: t('Super Admin controls automatic monthly WhatsApp bill dispatch to manage Meta API cost.'),
         chev: false,
-        end: `<span class="badge ${(h.modules || {}).automation !== false && (o.modules || {}).automation !== false ? 'ok' : ''}">${(h.modules || {}).automation !== false && (o.modules || {}).automation !== false ? t('Active') : t('Manual')}</span>` }),
-      (h.modules || {}).automation !== false && (o.modules || {}).automation !== false ? li({ icon: 'send', ic: 'teal', t: t('Monthly bill goes out by: {c}', { c: t(BILL_CHANNELS[((h.settings || {}).wa || {}).monthly && h.settings.wa.monthly.channel || 'whatsapp']) }),
+        end: `<span class="badge ${(h.modules || {}).automation === true && (o.modules || {}).automation !== false ? 'ok' : ''}">${(h.modules || {}).automation === true && (o.modules || {}).automation !== false ? t('Active') : t('Manual')}</span>` }),
+      (h.modules || {}).automation === true && (o.modules || {}).automation !== false ? li({ icon: 'send', ic: 'teal', t: t('Monthly bill goes out by: {c}', { c: t(BILL_CHANNELS[((h.settings || {}).wa || {}).monthly && h.settings.wa.monthly.channel || 'whatsapp']) }),
         d: t('Bulk only. Reminders, admission messages and single bills are always sent one by one from the owner screen.'), act: 'admbillchan', attrs: `data-id="${h.id}"` }) : '',
     ].join(''), `${btn('Edit details', 'edithostel', `data-id="${h.id}"`, 'sm', 'edit')}`)}
     ${group('At a glance', [

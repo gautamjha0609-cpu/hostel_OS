@@ -22,6 +22,7 @@ const Mail = require('./_email.js');
 const Pdf = require('./_pdf.js');
 const Onb = require('./_onboarding.js');
 const { verificationActions } = require('./_verification.js');
+const { planActions } = require('./_plans.js');
 
 const sbUrl = () => (process.env.SUPABASE_URL || URL_ || '').replace(/\/$/, '');
 const sbKey = () => process.env.SUPABASE_SERVICE_ROLE_KEY || KEY || '';
@@ -1196,6 +1197,8 @@ const actions = {
 // Sends ONE resident mail (already authorised by the caller): SMTP if configured, otherwise the mail provider.
 // Central onboarding, police verification, verification agents and the inquiry CRM (api/_verification.js).
 Object.assign(actions, verificationActions({ makeUser }));
+// Free / Silver / Gold plans and their payments (api/_plans.js)
+Object.assign(actions, planActions());
 
 async function deliverResidentMail(b, me) {
   const email = String(b.email || b.to || '').trim().toLowerCase();

@@ -770,13 +770,13 @@ PAGES.staff = {
       body = `<div class="tool">${chips('stf', [['active', 'Active'], ['inactive', 'Inactive'], ['all', 'All']], 'active')}</div>
         ${group('', list.map(s => {
           const sum = staffSalarySummary(s, ym);
-          let dLine = `${t(s.dept)} · ${s.phone || ''} · ${inr(s.salary)}/${t('month')}`;
+          let dLine = esc(`${t(s.dept)} · ${s.phone || ''} · ${inr(s.salary)}/${t('month')}`);   // shown as HTML: the parts below are coloured
           if (sum.activeAdvance > 0) dLine += ` · <span style="color:var(--warn);font-weight:600">${t('Adv')}: ${inr(sum.activeAdvance)}</span>`;
           if (sum.currentMonthDue > 0) dLine += ` · <span style="color:var(--bad);font-weight:600">${t('Due')}: ${inr(sum.currentMonthDue)}</span>`;
           return li({
             lead: avatar(s.name),
             t: s.name,
-            d: dLine,
+            d: dLine, rawd: true,
             end: s.status === 'active' ? '' : badge(t('Inactive'), 'warn'),
             act: 'staffview',
             attrs: `data-id="${s.id}"`

@@ -32,7 +32,7 @@ const MODULES = [
 const MOD = Object.fromEntries(MODULES.map(m => [m.k, m]));
 // Opt-in modules are the other way round: OFF unless the platform admin switches them ON for that one hostel (modules.key === true).
 // Online payments (the Cashfree gateway) is one: a hostel that has not been set up for it sees none of it.
-const OPT_IN_MODULES = ['cashfree', 'pvPlatform'];
+const OPT_IN_MODULES = ['cashfree', 'pvPlatform', 'emitra', 'automation'];
 // Modules the super admin can switch off per client. Core modules are always on.
 const OPTIONAL_MODULES = MODULES.filter(m => !m.core && (m.k !== 'laundry' || LAUNDRY_LIVE)).map(m => m.k).concat(['residentApp']);
 // Some modules cannot stand alone: the kitchen works out what to cook from the mess menu, and
@@ -111,7 +111,16 @@ const isResident = () => ctx().role === 'resident';
 // Two switches, both held by the super admin: the client's plan is the ceiling (a module they
 // do not pay for is off in all their hostels), and the per-hostel switch turns it off in one
 // PG only. Missing key = on, so an untouched hostel inherits everything.
-function orgEnabled(mod) {
+/* Plans (js/plans-core.js). The stored copy is read once; the server's answer replaces it. */
+let PLAN_CACHE = null;
+const hasPlans = () => typeof PLANS !== 'undefined';
+function planCfg() { if (!PLAN_CACHE) PLAN_CACHE = PLANS.config(LS.get('hostelos.plans')); return PLAN_CACHE; }
+function setPlanCfg(data) { PLAN_CACHE = PLANS.config(data); LS.set('hostelos.plans', PLAN_CACHE); }
+const myPlan = () => (hasPlans() ? PLANS.planOf(Store.hostel(), today()) : 'gold');
+const inPlan = mod => !hasPlans() || !PLANS.FEATURES.some(f => f[0] === mod) || planCfg().plans[myPlan()].mods.includes(mod);
+// switched on by the Super Admin; a module that is off is not shown at all (one outside the plan is shown locked)
+function modSwitched(mod) {
+  if (mod === 'emitra' && hasPlans() && !planCfg().pvLive) return false;
   if (mod === 'laundry' && !LAUNDRY_LIVE) return false;
   if (OPT_IN_MODULES.includes(mod)) { const h0 = Store.hostel(); const o0 = Store.org(); return !!(h0 && h0.modules && h0.modules[mod] === true) && !(o0 && o0.modules && o0.modules[mod] === false); }
   if (MOD[mod] && MOD[mod].core) return true;
@@ -119,13 +128,18 @@ function orgEnabled(mod) {
   const h = Store.hostel(); if (h && h.modules && h.modules[mod] === false) return false;
   return true;
 }
-// Final answer to "can this login see module X here?"
-function can(mod) {
-  const c = ctx(); if (!c.role || !orgEnabled(mod)) return false;
+const orgEnabled = mod => modSwitched(mod) && inPlan(mod);
+const planLocked = mod => !!Store.hostel() && modSwitched(mod) && !inPlan(mod);
+function roleSees(mod) {
+  const c = ctx(); if (!c.role) return false;
   if (['owner', 'manager', 'super'].includes(c.role)) return true;
   if ((c.deny || []).includes(mod)) return false;
   return (ROLES[c.role] || ROLES.staff).mods.includes(mod) || (c.perms || []).includes(mod);
 }
+// a screen this login would have, shown with a lock because the plan does not hold it
+const planShows = mod => ctx().role !== 'resident' && planLocked(mod) && roleSees(mod);
+// Final answer to "can this login see module X here?"
+const can = mod => orgEnabled(mod) && roleSees(mod);
 const myMods = () => MODULES.filter(m => can(m.k)).map(m => m.k);
 
 /* Action-level permission matrix for sensitive operations */
@@ -547,7 +561,7 @@ const PV_STATUS = {
 };
 const PV_DOC_TYPES = ['Police verification acknowledgement', 'Police verification certificate'];
 
-const pvOn = () => S().police.on !== false;
+const pvOn = () => orgEnabled('emitra') && S().police.on !== false;
 const pvOf = r => (r && r.pv) || { status: 'none' };
 // The owner's own link wins over the built-in one, so a changed state portal is a settings edit.
 function pvPortal(state) {
@@ -1130,7 +1144,8 @@ const upiKey = (block, floor) => (blocksOn() ? `${block || ''}|${floor || ''}` :
 const upiFloorVal = (map, room) => { if (!map || !room) return ''; const fl = room.floor || ''; return map[`${roomBlock(room)}|${fl}`] || map[fl || '|'] || ''; };
 function upiFor(r, kind = 'rent') {
   const p = S().pay || {};
-  if (!p.multi) return p.upiId || '';
+  if (!inPlan('upi')) return '';
+  if (!p.multi || !inPlan('multiupi')) return p.upiId || '';
   const room = r && roomById(r.roomId), own = (room && p.roomUpi && p.roomUpi[room.id]) || {};
   if (kind === 'elec') return own.elec || upiFloorVal(p.floorElecUpi, room) || p.elecUpi || p.upiId || '';
   return own.rent || upiFloorVal(p.floorUpi, room) || p.upiId || '';
@@ -1164,7 +1179,7 @@ function upiUri(amount, note, upi) {
 }
 // WhatsApp only links http(s), so we send a link to our static pay page that opens any UPI app + shows QR.
 function payLink(amount, note, extra = {}) {
-  const p = S().pay, pa = (extra && extra.upi) || p.upiId; if (!pa) return '';
+  const p = S().pay, pa = inPlan('upi') ? (extra && extra.upi) || p.upiId : ''; if (!pa) return '';
   const hid = (Store.hostel() || {}).id || (Store.ctx || {}).hostelId || '';
   const q = new URLSearchParams({
     pa,

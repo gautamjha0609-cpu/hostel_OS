@@ -99,6 +99,7 @@ PAGES.home = {
         hc ? { icon: 'utensils', v: hc.eat, l: `${mealName(nextMeal.k)} ${t('today')}` } : { icon: 'inbox', v: inbox.length, l: 'Approvals' },
       ],
     })}
+      ${typeof guideHomeCard === 'function' ? guideHomeCard() : ''}
       <div class="group-t">${esc(t('Quick actions'))}</div>
       <div class="qa">${qa.map(([act, l, icn, col, mod], qi) => `<button data-act="${act}" ${act === 'go' ? `data-to="${mod}"` : ''}><span class="ic ${QA_TONE[act] || 'tn0'}">${ico(icn)}</span><span class="qa-l">${esc(t(l))}</span></button>`).join('')}</div>
       <div class="grid g-main" style="margin-top:6px">
@@ -731,10 +732,10 @@ A.bulkrooms = () => {
               const subBtn = $('[data-act="msubmit"]');
               if (subBtn) {
                 if (anyConflict) {
-                  subBtn.textContent = esc(t('Resolve Conflicts to Create'));
+                  subBtn.textContent = t('Resolve Conflicts to Create');
                   subBtn.classList.add('bad');
                 } else {
-                  subBtn.textContent = esc(t('Confirm & Create All ({r} Rooms, {b} Beds)', { r: previewList.length, b: curBeds }));
+                  subBtn.textContent = t('Confirm & Create All ({r} Rooms, {b} Beds)', { r: previewList.length, b: curBeds });
                   subBtn.classList.remove('bad');
                 }
               }
@@ -754,6 +755,8 @@ A.bulkrooms = () => {
 /* ===================================================================== check-in */
 // The "Previous entry" fields, the same in the check-in form and in the Waiting-to-be-admitted form.
 function prevEntryFields() {
+  // old bills of earlier months are part of the plan (js/plans-core.js)
+  if (!inPlan('backdate')) return [{ type: 'html', html: `<button type="button" class="note pl-note" data-act="upgradenote">${ico('lock', 'sm')} ${esc(t('Adding old months (previous entry) comes with a higher plan.'))}</button>` }];
   return [
     { name: 'prevOn', label: 'Previous entry (already staying before today)', type: 'checkbox', value: false, full: true, info: t('Tick this to add the old rent, electricity and payments of a resident who joined in the past. It switches on by itself when the date is in the past; you can still turn it on or off.') },
     { name: 'prevType', label: 'How did they pay?', type: 'select', value: 'monthly', hidden: true, full: true, options: [{ v: 'monthly', l: t('Monthly') }, { v: 'yearly', l: t('Yearly') }, { v: 'custom', l: t('Custom (paid up to a date)') }] },
@@ -823,6 +826,7 @@ document.addEventListener('click', e => {
 // From a resident's page: add the old months (rent, electricity, other) and what was paid, for someone already living here.
 A.resprev = el => {
   const r = resById(el.dataset.id); if (!r) return;
+  if (!inPlan('backdate')) return A.upgrade({ dataset: { mod: 'backdate' } });
   const form = formModal({
     title: `${t('Previous entry')} · ${r.name}`, submit: 'Save old bills', wide: true,
     note: t('Add the months before today: rent, electricity and other charges, and what was already paid. Months that already have a rent bill are skipped.'),
@@ -865,6 +869,8 @@ function prevEntryRead(form, v0, dateName = 'checkIn') {
 A.checkin = (el, opts = {}) => {
   const vac = vacantBeds();
   if (!vac.length) { toast('No vacant beds. Add a room first.', 'bad'); return; }
+  // whether police verification and its fee are on must be known before the form is built
+  if (typeof wfOnbKnown === 'function' && !wfOnbKnown()) { wfOnbPrefetch().then(() => A.checkin(el, opts)); return; }
   const req = docSlots(S().docs);
   const pre = el && el.dataset && el.dataset.bed ? el.dataset.bed : `${vac[0].room.id}|${vac[0].bed.id}`;
   // The block is not a separate question: a bed is in exactly one block, so choosing the bed
@@ -956,34 +962,31 @@ A.checkin = (el, opts = {}) => {
       const mp = meterReadingProblem(roomId, v.meterNow, { reset: v.meterNowReset, oldFinal: v.meterNowOldFinal });
       if (mp) return mp;
       const prevRows = prevEntryRead(form, v); if (prevRows && prevRows.error) return prevRows.error;
+      const files = req.map((d, i) => ({ type: d, file: (v['doc' + i] || [])[0] })).filter(x => x.file);
+      // what is finished once the resident exists, today or after the fee has been paid
+      const rest = {
+        pv: !!pvForm, prevRows: prevRows || null, prevType: v.prevType || '', paidTill: v.prevType !== 'monthly' ? v.paidTill || '' : '', depositPaid: depositOn() && !!v.prevDep,
+        login: !!v.login, inquiryId: (opts && opts.inquiryId) || '',
+        person: { guardianRelation: v.guardianRel || '', ...(pvForm ? { gender: pvForm.gender, dob: pvForm.dob, policeStation: pvForm.police_station, district: pvForm.district, state: pvForm.state, fatherName: pvForm.father_name } : {}) },
+      };
+      // with a police verification fee, nobody is added before the money arrives
+      if (pvForm && typeof deskHold === 'function' && wf.onbFee > 0) {
+        const held = await deskHold({
+          entry: { name: v.name, phone: phone10(v.phone), email: v.email, guardian: v.guardian, guardianPhone: phone10(v.guardianPhone), guardianRelation: v.guardianRel || '', college: v.college, idNo: aad, address: v.address, lang: v.lang, pvState: S().police.state || '' },
+          desk: { roomId, bed, rent: v.rent, deposit: v.deposit || 0, checkIn: v.checkIn, food: v.food, accessories: accOn() ? (v.acc || []) : null, ...rest },
+          form: pvForm, prior, files,
+        });
+        if (typeof held === 'string') return held;
+        try { if (!prevRows && !meterResetNow(roomId, v, 'meterNow', v.checkIn)) moveReading(roomId, v.meterNow, v.checkIn); } catch (e) { toast(e.message, 'bad'); }
+        closeModal(); go('residents');
+        held.open();
+        return false;
+      }
       try { if (!prevRows && !meterResetNow(roomId, v, 'meterNow', v.checkIn)) moveReading(roomId, v.meterNow, v.checkIn); } catch (e) { return e.message; }
       const r = checkIn({ name: v.name, phone: v.phone, email: v.email, guardian: v.guardian, guardianPhone: v.guardianPhone, college: v.college, idNo: v.idNo, address: v.address, roomId, bed, rent: v.rent, deposit: v.deposit, checkIn: v.checkIn, ...(prevRows && prevRows[0] ? { firstRent: prevRows[0].rent } : {}), food: v.food, lang: v.lang, accessories: accOn() ? (v.acc || []) : null });
-      if (opts && opts.inquiryId) {
-        const inq = Store.get(opts.inquiryId);
-        Store.patch(opts.inquiryId, {
-          status: 'converted',
-          convertedResId: r.id,
-          data: { ...(inq && inq.data ? inq.data : {}), status: 'converted', convertedResId: r.id }
-        });
-      }
-      const files = req.map((d, i) => ({ type: d, file: (v['doc' + i] || [])[0] })).filter(x => x.file);
-      if (pvOn()) {
-        const initialPv = files.length >= req.length && files.length > 0 ? 'ready' : 'pending_docs';
-        Store.patch(r.id, { pv: { status: initialPv, state: S().police.state || '', updatedAt: nowIso() } });
-      } else {
-        Store.patch(r.id, { pv: { status: 'not_required', state: S().police.state || '' } });
-      }
-      if (prevRows) {
-        try {
-          const pr = applyPreviousEntry(r.id, prevRows, { type: v.prevType, paidTill: v.prevType !== 'monthly' ? v.paidTill : '', depositPaid: depositOn() && !!v.prevDep });
-          toast(t('Previous entry saved: {n} old bills, {a} marked paid', { n: pr.invoices + 1, a: inr(pr.paid) }), 'ok');
-        } catch (e) { toast(t('Resident saved, but the old bills could not be added: {m}', { m: e.message }), 'bad'); }
-      }
-      let login = null;
-      if (v.login) login = await createResidentLogin(r).catch(e => { toast(t('Login not created: {m}', { m: e.message }), 'bad'); return null; });
+      const login = await finishCheckIn(r, rest);
       if (files.length) uploadDocs('res', r.id, files);
-      Store.patch(r.id, { guardianRelation: v.guardianRel || '', ...(pvForm ? { gender: pvForm.gender, dob: pvForm.dob, policeStation: pvForm.police_station, district: pvForm.district, state: pvForm.state, fatherName: pvForm.father_name } : {}) });
-      if (pvForm && typeof onbAfterCheckIn === 'function') onbAfterCheckIn(r.id, { form: pvForm, prior, phone: phone10(v.phone) });
+      if (pvForm && typeof onbAfterCheckIn === 'function') onbAfterCheckIn(r.id, { form: pvForm, prior, phone: phone10(v.phone), email: v.email });
       // police verification without the HostelOS onboarding: "already done" is recorded on the resident with its certificate
       else if (prior && pvOn()) {
         const pvDone = { status: 'verified', refNo: prior.ref, state: S().police.state || '', changedOn: today(), notes: t('Already verified before check-in'), updatedAt: nowIso() };
@@ -1002,6 +1005,33 @@ A.checkin = (el, opts = {}) => {
     },
   });
 };
+// The parts of a check-in that need the resident to exist. Returns the app login, if one was made.
+async function finishCheckIn(r, x) {
+  if (x.inquiryId) {
+    const inq = Store.get(x.inquiryId);
+    Store.patch(x.inquiryId, {
+      status: 'converted',
+      convertedResId: r.id,
+      data: { ...(inq && inq.data ? inq.data : {}), status: 'converted', convertedResId: r.id }
+    });
+  }
+  if (pvOn() || x.pv) {
+    // every document is compulsory on the check-in form, so the papers are all there
+    Store.patch(r.id, { pv: { status: 'ready', state: S().police.state || '', updatedAt: nowIso() } });
+  } else {
+    Store.patch(r.id, { pv: { status: 'not_required', state: S().police.state || '' } });
+  }
+  if (x.prevRows) {
+    try {
+      const pr = applyPreviousEntry(r.id, x.prevRows, { type: x.prevType, paidTill: x.paidTill, depositPaid: x.depositPaid });
+      toast(t('Previous entry saved: {n} old bills, {a} marked paid', { n: pr.invoices + 1, a: inr(pr.paid) }), 'ok');
+    } catch (e) { toast(t('Resident saved, but the old bills could not be added: {m}', { m: e.message }), 'bad'); }
+  }
+  let login = null;
+  if (x.login) login = await createResidentLogin(r).catch(e => { toast(t('Login not created: {m}', { m: e.message }), 'bad'); return null; });
+  Store.patch(r.id, x.person || {});
+  return login;
+}
 async function createResidentLogin(r) {
   const h = Store.hostel();
   const hSlug = loginCodeOf(h);
@@ -1266,6 +1296,7 @@ PAGES.residents = {
     const list = residents().filter(r => (f === 'all' || (f === 'active' ? r.status === 'active' || r.status === 'notice' : f === 'due' ? r.status !== 'left' && resDue(r.id) > 0 : r.status === f)) && needle('res', r.name, r.phone, roomName(r.roomId), r.college)).sort(by('name'));
     importDemoSignups();
     const waiting = isAdmin() ? pendingSignups() : [];
+    if (typeof deskSweep === 'function') setTimeout(deskSweep, 0);
     return `${head('Residents', t('{n} living here now', { n: activeRes().length }), `${btn('Export', 'exportres', '', '', 'download')}${btn('Check-in', 'checkin', '', 'primary', 'userplus')}`)}
       ${waiting.length ? group(t('Waiting to be admitted ({n})', { n: waiting.length }), waiting.map(a => li({
       icon: 'userplus', ic: 'ok', t: a.name,
@@ -1273,6 +1304,7 @@ PAGES.residents = {
       a.pv && a.pv.refNo ? t('police ref {n}', { n: a.pv.refNo }) : '', ago(a.ts)].filter(Boolean).join(' · '),
       act: 'signupview', attrs: `data-id="${a.id}"`, end: badge('Review', 'acc'),
     })).join(''), t('They filled the form themselves. Open one to check it, give them a bed and set the rent.')) : ''}
+      ${typeof deskWaitingList === 'function' ? deskWaitingList() : ''}
       <div class="tool">${searchBox('res', 'Search name, mobile, room')}${chips('res', [['active', 'Living'], ['due', 'With dues'], ['notice', 'On notice'], ['left', 'Left'], ['all', 'All']], 'active')}</div>
       ${list.length ? `<div class="group">${list.slice(0, ui.lim.res || 60).map(r => { const due = resDue(r.id); return li({ lead: avatar(r.name), t: r.name, d: `${roomName(r.roomId)}-${r.bed} · ${r.phone}${r.status !== 'active' ? ' · ' + t(r.status === 'left' ? 'Left' : 'On notice') : ''}`, end: due ? `<b class="${resOverdue(r.id) ? 'bad-t' : ''}">${inr(due)}</b>` : badge('Paid', 'ok'), act: 'go', attrs: `data-to="residents/${r.id}"` }); }).join('')}</div>${list.length > (ui.lim.res || 60) ? `<div style="text-align:center;margin-top:12px">${btn('Show more', 'more', 'data-key="res" data-per="60"', 'sm')}</div>` : ''}` : `<div class="card">${empty('No residents found', 'Try another search or filter.')}</div>`}`;
   },
@@ -1312,6 +1344,7 @@ function residentDetail(id) {
     <div class="hero ${showFin && due ? '' : 'ok'}"><div class="row nw" style="gap:14px">${avatar(r.name)}<div style="min-width:0;flex:1"><b style="font-size:20px">${esc(r.name)}</b><div class="muted sm">${esc(roomName(r.roomId))}-${esc(r.bed)} · ${t('since')} ${fmtDate(r.checkIn)}${r.status === 'left' ? ' · ' + t('left') + ' ' + fmtDate(r.left) : ''}</div></div></div>
       ${showFin ? `<div style="margin-top:14px" class="muted sm">${esc(t(due ? 'Total due' : 'No dues'))}</div><div class="big">${inr(due)}</div>${r.credit > 0 ? `<div class="sm">${esc(t('Advance credit'))}: ${inr(r.credit)}</div>` : ''}${pen > 0 ? `<div class="sm bad-t">${esc(t('Includes penalty'))}: ${inr(pen)}</div>` : ''}${ahead.length ? `<div class="sm ok-t">${esc(t('Rent paid up to {m}', { m: fmtYM(ahead[ahead.length - 1]) }))}</div>` : ''}` : ''}
       <div class="row" style="margin-top:14px">${showFin && living ? btn('Record payment', 'pay', `data-res="${id}"`, 'primary sm', 'rupee') : ''}${showFin && due ? btn('Send bill', 'sendbill', `data-res="${id}"`, 'sm', 'wa') : `<a class="btn sm" href="${esc(waUrl(r.phone, `Hi ${r.name.split(' ')[0]}, `))}" target="_blank" rel="noopener">${ico('wa', 'sm')}WhatsApp</a>`}<a class="btn sm" href="tel:${esc(r.phone)}">${ico('phone', 'sm')}${esc(t('Call'))}</a></div></div>
+    ${typeof onbFeeCard === 'function' ? onbFeeCard(r) : ''}
     <div class="grid g2" style="margin-top:14px">
       <div class="stack">
         ${showFin ? billBreakdownCard(id) : ''}
@@ -1337,12 +1370,12 @@ function residentDetail(id) {
     li({ icon: 'utensils', ic: 'teal', t: t(r.food !== false ? 'Takes mess food' : 'No mess food'), d: orgEnabled('laundry') ? t('Laundry this month: {n} clothes', { n: sum(ld, l => l.pcs) }) : '' }),
   ].filter(Boolean).join(''))}
         ${docsCard(r)}
+        ${pvProfileCard(r)}
         ${agrCard(r)}
         ${group('App login', r.username ? [li({ icon: 'key', ic: 'ok', t: '@' + r.username, d: t('Password: their mobile number unless they changed it') }), li({ icon: 'lock', ic: 'warn', t: t('Reset password to mobile number'), act: 'respw', attrs: `data-id="${id}"` }), li({ icon: 'wa', ic: 'ok', t: t('Send login on WhatsApp'), act: 'reswelcome', attrs: `data-id="${id}"` })].join('') : li({ icon: 'key', ic: 'mute', t: t('No login yet'), act: living ? 'reslogin' : '', attrs: `data-id="${id}"`, end: living ? badge('Create', 'acc') : '' }))}
         ${living && isAdmin() ? group('Actions', [li({ icon: 'edit', t: t('Edit details'), act: 'resedit', attrs: `data-id="${id}"` }), li({ icon: 'repeat', ic: 'info', t: t('Shift / Swap bed'), act: 'resshift', attrs: `data-id="${id}"` }), li({ icon: 'cal', ic: 'teal', t: t('Leave (meals off)'), act: 'resleave', attrs: `data-id="${id}"` }), li({ icon: 'alert', ic: 'bad', t: t('Add penalty / fine'), act: 'penadd', attrs: `data-id="${id}"` }), li({ icon: 'clock', ic: 'warn', t: r.status === 'notice' ? t('Cancel notice') : t('Give notice (plan checkout)'), act: 'resnotice', attrs: `data-id="${id}"` }), li({ icon: 'door', ic: 'bad', t: t('Check out'), act: 'resout', attrs: `data-id="${id}"` })].join('')) : (!living ? (() => { const d = Store.all('dep').find(x => x.resId === id); return d ? group('Actions', li({ icon: 'file', ic: 'ok', t: t('View Settlement Statement'), act: 'depstatement', attrs: `data-id="${d.id}"` })) : ''; })() : '')}
       </div>
-    </div>
-    ${pvProfileCard(r)}`;
+    </div>`;
 }
 // Police verification done by the RahoMate team: status, reference ID and the certificate (read only).
 function pvProfileCard(r) {
@@ -2013,8 +2046,8 @@ function agrCard(r) {
     const emailBadge = emailStat === 'delivered' ? badge('Email Delivered', 'ok') : (emailStat === 'sent' ? badge('Email Sent', 'info') : (emailStat === 'failed' ? badge('Email Failed', 'bad') : (emailStat === 'queued' ? badge('Email Queued', 'warn') : badge('Email Not Sent', 'mute'))));
     rows.push(li({
       icon: 'file', ic: expired ? 'bad' : 'ok',
-      t: `${t('Rental agreement')} (v${agr.version}) · ${emailBadge}`,
-      d: `${fmtDate(agr.startDate)} – ${fmtDate(agr.endDate)} · ${inr(agr.rent)}/mo · ${inr(agr.deposit)} ${t('deposit')}${agr.emailRecipient ? ` · ${esc(agr.emailRecipient)}` : ''}`,
+      t: `${esc(t('Rental agreement'))} (v${Number(agr.version) || 1}) ${emailBadge}`, raw: true,
+      d: `${fmtDate(agr.startDate)} – ${fmtDate(agr.endDate)} · ${inr(agr.rent)}/mo · ${inr(agr.deposit)} ${t('deposit')}${agr.emailRecipient ? ` · ${agr.emailRecipient}` : ''}`,
       act: 'agrview', attrs: `data-id="${agr.id}"`,
       end: `${expired ? badge('Expired', 'bad') : badge('Active', 'ok')} ${btn('Email', 'agrresendemail', `data-id="${agr.id}"`, 'sm ghost', 'mail')}`
     }));
@@ -2164,7 +2197,7 @@ A.signupview = el => {
     </dl>
     <div class="group-t">${esc(t('Documents'))}</div>${docs}
     ${pv.central === 'approved' ? group('Police verification', li({ icon: 'shield', ic: 'ok', t: t('Police verification done'), d: pv.refNo ? `${t('Reference ID')}: ${pv.refNo}` : t('View and download'), act: 'pvcert', attrs: `data-id="${esc(pv.verificationId)}"` }))
-      : pv.self || pv.refNo ? group('Police verification', li({
+      : !pvOn() ? '' : pv.self || pv.refNo ? group('Police verification', li({
     icon: 'shield', ic: pv.refNo ? 'ok' : 'warn',
     t: t(pv.refNo ? 'Filed by the resident' : 'Resident says they filed it'),
     d: pv.refNo ? t('Reference {n}', { n: pv.refNo }) : t('No reference number given — check before you rely on it'), chev: false
@@ -3423,7 +3456,7 @@ A.foldmore = el => { const box = el.previousElementSibling; if (!box) return; bo
 PAGES.reports = {
   title: 'Reports', mod: 'reports',
   render() {
-    if (curTab('rep', 'report') === 'insights') return `${head('Reports', t('Insights, forecast and what-if'))}${seg('rep', [['report', 'Totals'], ['insights', 'Insights']], 'report')}${insightsView()}`;
+    if (curTab('rep', 'report') === 'insights') return `${head('Reports', t('Insights, forecast and what-if'))}${seg('rep', [['report', 'Totals'], ['insights', 'Insights']], 'report')}${inPlan('analytics') ? insightsView() : lockedView('analytics')}`;
     const R = repNow(), bl = blockScope();
     const pays = payments().filter(p => repIn(p.date, R) && p.mode !== 'deposit'), exps = Store.all('exp').filter(x => repIn(x.date, R));
     const bills = invoices().filter(i => i.type !== 'deposit' && repIn(i.date, R));
@@ -3444,8 +3477,8 @@ PAGES.reports = {
         <div class="card"><h3>${esc(t('Expenses by category'))}</h3><dl class="kv">${rows(byCat, l => sum(l, x => x.amount))}</dl></div>
       </div>
       ${group('Download', [
-      li({ icon: 'download', ic: 'ok', t: t('Professional Monthly Report (8-Sheet Excel)'), d: t('Executive summary, resident ledger, payments, electricity, mess, expenses, occupancy, reconciliation'), act: 'repmonthlyxlsx' }),
-      li({ icon: 'download', ic: 'ok', t: t('Complete analysis (Excel)'), d: t('One workbook: P&L, cash flow, costs, dues, occupancy, electricity, inventory, laundry, payroll'), act: 'repxlsx' }),
+      planRow('excel', { icon: 'download', ic: 'ok', t: t('Professional Monthly Report (8-Sheet Excel)'), d: t('Executive summary, resident ledger, payments, electricity, mess, expenses, occupancy, reconciliation'), act: 'repmonthlyxlsx' }),
+      planRow('analytics', { icon: 'download', ic: 'ok', t: t('Complete analysis (Excel)'), d: t('One workbook: P&L, cash flow, costs, dues, occupancy, electricity, inventory, laundry, payroll'), act: 'repxlsx' }),
       li({ icon: 'download', ic: 'info', t: t('Payments (CSV)'), act: 'reppay' }), li({ icon: 'download', ic: 'warn', t: t('Expenses (CSV)'), act: 'repexp' }),
       li({ icon: 'download', ic: 'bad', t: t('Dues list (CSV)'), d: t('Who owes what today'), act: 'repdues' }), li({ icon: 'download', ic: 'info', t: t('Residents (CSV)'), d: t('Who stayed during this period'), act: 'repres' }),
     ].join(''), t('Dues are always as of today; everything else follows the period above.'))}`;
@@ -3454,6 +3487,7 @@ PAGES.reports = {
 // The workbook is built in the browser from the records already loaded; the two scripts that do it
 // are fetched only now, so the rest of the app never carries them.
 A.repxlsx = async el => {
+  if (!inPlan('analytics')) return A.upgrade({ dataset: { mod: 'analytics' } });
   const R = repNow();
   if (el && el.disabled) return;
   if (el) el.style.opacity = .6;
@@ -3467,6 +3501,7 @@ A.repxlsx = async el => {
   finally { if (el) el.style.opacity = ''; }
 };
 A.repmonthlyxlsx = async el => {
+  if (!inPlan('excel')) return A.upgrade({ dataset: { mod: 'excel' } });
   const ym = ymOf(today());
   formModal({
     title: 'Download Monthly Excel Analytics',

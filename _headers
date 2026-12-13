@@ -25,3 +25,15 @@
 
 /img/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+# The one page that runs Cashfree's checkout script (js/cf-pay.js). The app's rules above stay as they are.
+/cf-pay.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://sdk.cashfree.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.cashfree.com; frame-src https://*.cashfree.com; form-action 'self' https:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'
+
+# The Setup guide's practice copy (js/sim-boot.js): the app itself may show it in a small phone; no other site can.
+/sim.html
+  ! X-Frame-Options
+  X-Frame-Options: SAMEORIGIN
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; form-action 'none'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'

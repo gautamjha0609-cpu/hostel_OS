@@ -249,7 +249,9 @@ const Cloud = {
     const uid = this.uid();
     const [prof, members, orgs, hostels] = await Promise.all([
       this.rest(`profiles?id=eq.${uid}&select=*`), this.rest(`members?user_id=eq.${uid}&active=eq.true&select=*`),
-      this.rest(`orgs?select=${ORG_COLS}&order=name`), this.rest(`hostels?select=${HOSTEL_COLS}&order=name`),
+      this.rest(`orgs?select=${ORG_COLS}&order=name`),
+      // the plan columns arrive with the plans migration; until it has run, everything works as before
+      this.rest(`hostels?select=${HOSTEL_COLS},plan,plan_until&order=name`).catch(e => { if (e.status !== 400) throw e; return this.rest(`hostels?select=${HOSTEL_COLS}&order=name`); }),
     ]);
     if (!prof[0]) throw new AppError('Your account is not set up yet. Ask your admin.');
     return { me: prof[0], members, orgs, hostels };
@@ -530,6 +532,7 @@ const Demo = {
   },
   async admin(action, b) {
     const d = this.load(), me = d.profiles.find(p => p.id === this.uid());
+    if (/^plans?_/.test(action)) return clone(plansDemo(action, b || {}, d, () => this.save(), me));
     const mkUser = ({ full_name, phone, username, password, is_super }) => {
       if (!full_name) throw new AppError('Name is required');
       let base = slug(username || full_name), name = base, i = 1;

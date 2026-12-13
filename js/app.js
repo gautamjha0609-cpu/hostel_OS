@@ -50,16 +50,17 @@ function homeFor() {
 /* ===================================================================== shell */
 function navGroups() {
   const c = ctx();
-  if (c.role === 'super' && !c.hostelId) return [['', [['admin', 'Clients & hostels', 'building'], ['admin-users', 'All users', 'users'], ['admin-usage', 'Usage & health', 'chart']]],
-    ['Police verification', [['admin-pvw', 'Residents', 'shield'], ['admin-onb', 'Fees & payments', 'rupee'], ['admin-agents', 'Agents', 'badge']]],
+  if (c.role === 'super' && !c.hostelId) return [['', [['admin', 'Clients & hostels', 'building'], ['admin-plans', 'Plans & pricing', 'star'], ['admin-users', 'All users', 'users'], ['admin-usage', 'Usage & health', 'chart']]],
+    ...(hasPlans() && !planCfg().pvLive ? [] : [['Police verification', [['admin-pvw', 'Residents', 'shield'], ['admin-onb', 'Fees & payments', 'rupee'], ['admin-agents', 'Agents', 'badge']]]]),
     ['Sales', [['admin-inq', 'Inquiries & leads', 'chat']]]];
   if (c.role === 'agent') return [['', [['agent', 'My verifications', 'shield'], ['me', 'Profile', 'user']]]];
   if (c.role === 'resident') return [['', [['r-home', 'Home', 'home'], ['r-meals', 'Meals', 'utensils'], ['r-clean', 'Room cleaning', 'broom'], ['r-laundry', 'Laundry', 'shirt'], ['r-docs', 'Documents', 'file'], ['r-help', 'Help & notices', 'chat'], ['me', 'Profile', 'user']].filter(x => x[0] !== 'r-laundry' || orgEnabled('laundry') || (typeof ldOn === 'function' && ldOn())).filter(x => x[0] !== 'r-clean' || orgEnabled('housekeeping')).filter(x => x[0] !== 'r-meals' || orgEnabled('mess'))]];
   if (c.role === 'emitra') return [['', [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']]]];
   const dishesOn = () => can('kitchen') && (S().mess || {}).trackStock !== false;
   // the kitchen has four pages of its own, one menu entry each
-  const sec = (title, keys) => [title, keys.filter(k => can(k)).flatMap(k => k === 'mess' ? MESS_PAGES.filter(p => p[0] !== 'mess-dishes' || dishesOn()) : [[k, MOD[k] ? MOD[k].l : k, MOD[k] ? MOD[k].icon : 'circle']])];
-  const pvRow = isAdmin() && ctx().role !== 'super' ? [['pv-dash', 'Police verification', 'shield']] : [];
+  const sec = (title, keys) => [title, keys.filter(k => can(k) || planShows(k)).flatMap(k => !can(k) ? [[k === 'mess' ? MESS_PAGES[0][0] : k, MOD[k].l, MOD[k].icon, 'lock']] : k === 'mess' ? MESS_PAGES.filter(p => p[0] !== 'mess-dishes' || dishesOn()) : [[k, MOD[k] ? MOD[k].l : k, MOD[k] ? MOD[k].icon : 'circle']])];
+  const pvRow = isAdmin() && ctx().role !== 'super' && can('emitra') ? [['pv-dash', 'Police verification', 'shield']] : planShows('emitra') && isAdmin() ? [['emitra', 'Police verification', 'shield', 'lock']] : [];
+  const subRow = isAdmin() && hasPlans() ? [['Plan', [['pricing', 'Subscription', 'star', 'plan']]]] : [];
   return [
     sec('', ['home', 'inbox']),
     ...(pvRow.length ? [['Residents', pvRow]] : []),
@@ -67,7 +68,10 @@ function navGroups() {
     sec('Stay & money', ['rooms', 'residents', 'payments', 'electricity', 'expenses']),
     sec('Daily operations', ['mess', 'kitchen', 'housekeeping', ...(typeof ldOn === 'function' && ldOn() ? [] : ['laundry']), 'attendance', 'gate', 'complaints']),
     // police verification for owners: 'Verification & onboarding' (preview only); the old e-Mitra queue is not theirs
-    sec('Team & admin', ['staff', 'notices', 'reports', 'automation', 'settings']),
+    // the public page has no screen of its own (it lives in Settings): it gets a menu line only to show it is locked
+    (([title, list]) => [title, planShows('landing') ? [...list, ['landing', 'Public page', 'globe', 'lock']] : list])(sec('Team & admin', ['staff', 'notices', 'reports', 'automation', 'settings'])),
+    ...subRow,
+    ...(typeof guideOn === 'function' && guideOn() ? [['Help', [['guide', 'Setup guide', 'bookmark']]]] : []),
   ].filter(g => g[1].length);
 }
 function bottomNav() {
@@ -75,7 +79,7 @@ function bottomNav() {
   if (c.role === 'resident') return navGroups()[0][1].filter(x => ['r-home', 'r-meals', 'r-clean', 'r-laundry', 'me'].includes(x[0])).slice(0, 5);
   if (c.role === 'emitra') return [['emitra', 'Verification queue', 'shield'], ['me', 'Profile', 'user']];
   if (c.role === 'agent') return [['agent', 'Verifications', 'shield'], ['me', 'Profile', 'user']];
-  if (c.role === 'super' && !c.hostelId) return [['admin', 'Clients', 'building'], ['admin-pvw', 'Verify', 'shield'], ['admin-inq', 'Leads', 'chat'], ['me', 'Profile', 'user']];
+  if (c.role === 'super' && !c.hostelId) return [['admin', 'Clients', 'building'], hasPlans() && !planCfg().pvLive ? ['admin-plans', 'Plans', 'star'] : ['admin-pvw', 'Verify', 'shield'], ['admin-inq', 'Leads', 'chat'], ['me', 'Profile', 'user']];
   const flat = navGroups().flatMap(g => g[1]);
   const pref = isAdmin() ? ['home', 'residents', 'payments', 'inbox'] : flat.some(x => x[0] === 'mess-skips') ? ['mess', 'mess-menu', 'mess-skips', 'kitchen'] : flat.map(x => x[0]);
   const main = pref.map(k => flat.find(x => x[0] === k)).filter(Boolean).slice(0, 4);
@@ -184,9 +188,10 @@ function buildShell() {
   impBar();
 }
 function updateChrome() {
+  if (typeof loadPlans === 'function') loadPlans();   // at most once in ten minutes
   const hh = Store.hostel(); if (hh) $$('.pgname span').forEach(x => { if (x.textContent !== hh.name) x.textContent = hh.name; });
   const nav = $('#nav'); if (!nav) return;
-  nav.innerHTML = navGroups().map(([title, list]) => `${title ? `<div class="nav-sec">${esc(t(title))}</div>` : ''}${list.map(([k, l, icn]) => { const n = badgeFor(k); return `<a href="/${k}" class="${ui.page === k || (window.LD_HEAD && LD_HEAD[ui.page] === k) ? 'on' : ''}" data-act="nav">${ico(icn, 'sm')}<span>${esc(t(l))}</span>${n ? `<span class="cnt">${n}</span>` : ''}</a>`; }).join('')}`).join('');
+  nav.innerHTML = navGroups().map(([title, list]) => `${title ? `<div class="nav-sec">${esc(t(title))}</div>` : ''}${list.map(([k, l, icn, mark]) => { const n = mark === 'lock' ? 0 : badgeFor(k); return `<a href="/${k}" class="${ui.page === k || (window.LD_HEAD && LD_HEAD[ui.page] === k) ? 'on' : ''}${mark === 'lock' ? ' locked' : ''}" data-act="nav">${ico(icn, 'sm')}<span>${esc(t(l))}</span>${n ? `<span class="cnt">${n}</span>` : ''}${mark === 'lock' ? ico('lock', 'sm nav-lock') : mark === 'plan' ? `<em class="nav-plan pl-${myPlan()}">${esc(planCfg().plans[myPlan()].name)}</em>` : ''}</a>`; }).join('')}`).join('');
   $('#bnav').innerHTML = bottomNav().map(([k, l, icn]) => {
     if (k === 'pgswitch') return `<button class="pgb" data-act="pgsheet" aria-label="${esc(t('Switch hostel'))}"><i class="pgav">${esc((l || '?').slice(0, 1).toUpperCase())}</i><span>${esc(l)}</span></button>`;
     const n = badgeFor(k); return `<button class="${ui.page === k ? 'on' : ''}" data-act="${k === 'more' ? 'drawer' : 'go'}" data-to="${k}">${ico(icn)}<span>${esc(t(l))}</span>${n ? `<span class="dot">${n}</span>` : ''}</button>`; }).join('');
@@ -214,7 +219,7 @@ function route() {
   if (!Store.ctx) return;
   const [page, arg = ''] = raw.split('/');
   const p = PAGES[page];
-  const allowed = p && (!p.mod || can(p.mod)) && (!p.when || p.when());
+  const allowed = p && (!p.mod || can(p.mod) || planShows(p.mod)) && (!p.when || p.when() || (!!p.mod && planShows(p.mod)));
   // a platform admin who has not opened a hostel has no hostel screens (Home, Payments...), only the console and Profile
   const noHostelPage = ctx().role === 'super' && !ctx().hostelId && !/^(admin|ld-|me$)/.test(page);
   const ok = allowed && !noHostelPage;
@@ -235,7 +240,7 @@ function render(scrollTop) {
   const active = document.activeElement, qkey = active && active.dataset && active.dataset.q, caret = qkey ? active.selectionStart : 0;
   // sideways-scrolling strips (tabs, filter chips, wide tables) keep their place when the screen is redrawn
   const strips = [...el.querySelectorAll('.seg, .chips, .scroll-x')].map(x => x.scrollLeft);
-  try { el.innerHTML = p.render(ui.arg); }
+  try { el.innerHTML = p.mod && !can(p.mod) && planShows(p.mod) ? lockedView(p.mod) : p.render(ui.arg); }
   catch (e) { console.error(e); el.innerHTML = `<div class="card">${empty('Something went wrong on this screen', e.message, btn('Go home', 'go', `data-to="${homeFor()}"`))}</div>`; }
   $('#ptitle').textContent = t(typeof p.title === 'function' ? p.title() : p.title);
   document.title = `${t(typeof p.title === 'function' ? p.title() : p.title)} · ${CFG.APP_NAME || 'Sarvlekh'}`;
@@ -254,6 +259,7 @@ function render(scrollTop) {
   });
   if (scrollTop) window.scrollTo(0, 0);
   updateChrome();
+  if (typeof guideAfterRender === 'function') guideAfterRender();
   setTimeout(attPrompt, 350);
 }
 
@@ -359,6 +365,7 @@ async function doLogin(u, p) {
   }
 }
 async function afterLogin() {
+  if (typeof loadPlans === 'function') loadPlans(true);
   try { await Store.loadMeta(); }
   catch (e) {
     if (e.status === 401) {
@@ -426,6 +433,8 @@ PAGES.me = {
         ].join('')); })()}
       ${group('Preferences', [
         li({ icon: dark === 'dark' ? 'moon' : 'sun', ic: 'mute', t: t('Appearance'), end: t(dark === 'dark' ? 'Dark' : dark === 'light' ? 'Light' : 'Automatic'), act: 'theme' }),
+        // the language is named in its own script, so it can be found even in the wrong one
+        li({ icon: 'globe', ic: 'mute', t: t('Language'), end: LANG === 'hi' ? 'हिन्दी' : 'English', act: 'applang' }),
         ...(typeof Pwa !== 'undefined' && Pwa.standalone() ? [] : [li({ icon: 'download', ic: 'teal', t: t('Install app on this phone'), d: t('Add to home screen for one-tap access'), act: 'install' })]),
       ].join(''))}
       ${group('Security', [li({ icon: 'lock', ic: 'warn', t: t('Change password'), act: 'chpw' }), li({ icon: 'sync', ic: 'ok', t: t('Sync now'), d: Store.lastSync ? t('Last synced {t}', { t: ago(Store.lastSync) }) : '', act: 'syncnow' })].join(''))}
@@ -730,6 +739,14 @@ A.more = el => { ui.lim[el.dataset.key] = (ui.lim[el.dataset.key] || +el.dataset
 const themeNow = () => document.documentElement.dataset.theme || '';
 function themeIcon() { const v = themeNow(); return v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'contrast'; }
 function themeLabel() { const v = themeNow(); return t(v === 'dark' ? 'Dark' : v === 'light' ? 'Light' : 'Automatic'); }
+// this device's choice from now on (the login's own language does not override it)
+A.applang = async () => {
+  const was = LANG;
+  setLang(was === 'hi' ? 'en' : 'hi'); LS.set('hostelos.lang.local', 1);
+  try { await ensureLang(); } catch (e) { setLang(was); toast('No internet. Try again.', 'bad'); }
+  if (Store.ctx) buildShell();
+  render();
+};
 A.theme = () => {
   const nx = { light: 'dark', dark: 'auto', '': 'light' }[themeNow()];
   setTheme(nx);
@@ -953,6 +970,7 @@ Store.onChange = (what, changed) => {
     return;
   }
   if ($('#mform') || ($('#modalRoot') && $('#modalRoot').innerHTML)) { updateChrome(); return; } // never redraw under an open form
+  if (typeof deskSweep === 'function') setTimeout(deskSweep, 0);
   render();
 };
 
