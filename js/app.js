@@ -83,10 +83,10 @@ function bottomNav() {
   const flat = navGroups().flatMap(g => g[1]);
   const pref = isAdmin() ? ['home', 'residents', 'payments', 'inbox'] : flat.some(x => x[0] === 'mess-skips') ? ['mess', 'mess-menu', 'mess-skips', 'kitchen'] : flat.map(x => x[0]);
   const main = pref.map(k => flat.find(x => x[0] === k)).filter(Boolean).slice(0, 4);
-  // More people have one hostel than several. Only the ones with several get the switcher here (like the
-  // account switcher in Instagram); it shows the hostel they are in right now. The menu stays in the header.
-  if (hasManyHostels()) return [...main, ['pgswitch', shortPg(), 'building']];
-  return [...main, flat.length > main.length ? ['more', 'More', 'grid'] : ['me', 'Profile', 'user']];
+  // The last place always shows the hostel they are in (like the account switcher in Instagram), also when
+  // there is only one. No "More" here: the full menu is the ☰ button in the header.
+  if (hasManyHostels() || flat.length > main.length) return [...main, ['pgswitch', shortPg(), 'building']];
+  return [...main, ['me', 'Profile', 'user']];
 }
 const hasManyHostels = () => { const c = ctx(); return !!c.hostelId && c.role !== 'resident' && c.role !== 'emitra' && c.role !== 'agent' && c.role !== 'lpartner' && (contexts().length > 1 || String(c.key || '').startsWith('super:')); };
 // The name the owner typed for their own panel. Residents, user IDs, bills and the Super Admin keep the registered one.
@@ -194,7 +194,7 @@ function updateChrome() {
   nav.innerHTML = navGroups().map(([title, list]) => `${title ? `<div class="nav-sec">${esc(t(title))}</div>` : ''}${list.map(([k, l, icn, mark]) => { const n = mark === 'lock' ? 0 : badgeFor(k); return `<a href="/${k}" class="${ui.page === k || (window.LD_HEAD && LD_HEAD[ui.page] === k) ? 'on' : ''}${mark === 'lock' ? ' locked' : ''}" data-act="nav">${ico(icn, 'sm')}<span>${esc(t(l))}</span>${n ? `<span class="cnt">${n}</span>` : ''}${mark === 'lock' ? ico('lock', 'sm nav-lock') : mark === 'plan' ? `<em class="nav-plan pl-${myPlan()}">${esc(planCfg().plans[myPlan()].name)}</em>` : ''}</a>`; }).join('')}`).join('');
   $('#bnav').innerHTML = bottomNav().map(([k, l, icn]) => {
     if (k === 'pgswitch') return `<button class="pgb" data-act="pgsheet" aria-label="${esc(t('Switch hostel'))}"><i class="pgav">${esc((l || '?').slice(0, 1).toUpperCase())}</i><span>${esc(l)}</span></button>`;
-    const n = badgeFor(k); return `<button class="${ui.page === k ? 'on' : ''}" data-act="${k === 'more' ? 'drawer' : 'go'}" data-to="${k}">${ico(icn)}<span>${esc(t(l))}</span>${n ? `<span class="dot">${n}</span>` : ''}</button>`; }).join('');
+    const n = badgeFor(k); return `<button class="${ui.page === k ? 'on' : ''}" data-act="go" data-to="${k}">${ico(icn)}<span>${esc(t(l))}</span>${n ? `<span class="dot">${n}</span>` : ''}</button>`; }).join('');
   blockBar();
   const slot = $('#installSlot'); if (slot && typeof Pwa !== 'undefined') slot.innerHTML = Pwa.button();
   const nd = $('#ndot'); if (nd) { const n = myNotifs().filter(x => !x.read).length; nd.hidden = !n; nd.textContent = n > 9 ? '9+' : n; }

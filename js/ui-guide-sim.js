@@ -519,14 +519,14 @@ function simPlayer(run, frame, root) {
     }
     await p.wait(700);
   };
-  // the way the owner would get there: the bottom bar if it has it, else "More" and the menu
+  // the way the owner would get there: the bottom bar if it has it, else the ☰ menu
   const goTo = async (page, caption) => {
     for (let i = 0; i < 4 && modal(); i++) await close();
     const bar = one(`.bnav [data-to="${page}"]`);
     if (bar) { await p.say(caption); await tap(bar); }
     else {
-      await tell(words(['Open the menu', 'menu खोलें']), words(one('.bnav [data-to="more"]') ? ['“More” at the bottom has every screen', 'नीचे “More” में हर screen मिलती है'] : ['The ☰ button at the top has every screen', 'ऊपर ☰ button में हर screen मिलती है']));
-      if (!await tap(one('.bnav [data-to="more"]') || '.menu-btn')) return;
+      await tell(words(['Open the menu', 'menu खोलें']), words(['The ☰ button at the top has every screen', 'ऊपर ☰ button में हर screen मिलती है']));
+      if (!await tap('.menu-btn')) return;
       await p.wait(400);
       await p.say(caption);
       await tap(`.side a[href="/${page}"]`);
