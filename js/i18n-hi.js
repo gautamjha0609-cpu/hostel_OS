@@ -1148,4 +1148,7 @@ window.I18N_HI = {
   'Still due': 'अभी बाकी',
   'Nothing is billed today.': 'आज कुछ बिल नहीं बना।',
   'Back': 'वापस',
+  'The old months are marked Paid or Due in the list above.': 'पुराने महीने ऊपर की list में Paid या Due चुने गए हैं।',
+  'Old months ({n})': 'पुराने महीने ({n})',
+  '{p} paid · {d} due': '{p} मिला · {d} बाकी',
 };

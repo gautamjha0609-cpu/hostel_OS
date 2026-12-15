@@ -771,15 +771,17 @@ function prevEntryFields() {
  * saved when the owner confirms it, and what was marked Paid is recorded as ONE payment in the same step. ---- */
 const FB_MODES = () => [{ v: 'cash', l: t('Cash') }, { v: 'upi', l: 'UPI' }, { v: 'bank', l: t('Bank transfer') }];
 const enrolBillState = form => ({ rent: !!form && form.dataset.fbRent === '1', dep: !!form && form.dataset.fbDep === '1' });
+// With "Previous entry" on, the old months already say Paid or Due one by one, so only the deposit is asked here.
+const prevOnOf = f => !!(f && f.elements.prevOn && f.elements.prevOn.checked);
 function enrolBillHtml(v, dateName) {
-  const d = v[dateName] || today(); if (d < today()) return '';
-  const st = enrolBillState($('#mform')), b = firstBillLines({ checkIn: d, rent: v.rent, deposit: depositOn() ? v.deposit : 0 });
+  const f = $('#mform'), prev = prevOnOf(f), d = v[dateName] || today();
+  const st = enrolBillState(f), b = firstBillLines({ checkIn: d, rent: v.rent, deposit: depositOn() ? v.deposit : 0 });
   const row = (k, x, on) => `<div class="fb-r"><div class="fb-l"><b>${esc(x.label)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</div><span class="fb-a">${inr(x.amount)}</span><button type="button" class="pt-tg fb-tg ${on ? 'on' : ''}" data-k="${k}" aria-pressed="${on ? 'true' : 'false'}"><i></i><span>${esc(t(on ? 'Paid' : 'Due'))}</span></button></div>`;
-  const rows = (b.rent ? row('rent', b.rent, st.rent) : '') + (b.deposit ? row('dep', b.deposit, st.dep) : '');
-  const note = b.note ? `<div class="note">${esc(b.note)}</div>` : '';
+  const rows = (!prev && b.rent ? row('rent', b.rent, st.rent) : '') + (b.deposit ? row('dep', b.deposit, st.dep) : '');
+  const note = prev ? `<div class="mute" style="font-size:12px">${esc(t('The old months are marked Paid or Due in the list above.'))}</div>` : (b.note ? `<div class="note">${esc(b.note)}</div>` : '');
   if (!rows) return note;
-  const tot = round2((b.rent ? b.rent.amount : 0) + (b.deposit ? b.deposit.amount : 0));
-  return `<div class="fb"><div class="fb-h">${esc(t('Bill for joining'))}</div>${rows}<div class="fb-t"><span>${esc(t('Total'))}</span><b>${inr(tot)}</b></div></div>${note}<div class="mute" style="font-size:12px">${esc(t('Tap Due if they have already paid it. It turns green and says Paid.'))}</div>`;
+  const tot = round2((!prev && b.rent ? b.rent.amount : 0) + (b.deposit ? b.deposit.amount : 0));
+  return `<div class="fb"><div class="fb-h">${esc(t(prev ? 'Security deposit' : 'Bill for joining'))}</div>${rows}${prev ? '' : `<div class="fb-t"><span>${esc(t('Total'))}</span><b>${inr(tot)}</b></div>`}</div>${note}<div class="mute" style="font-size:12px">${esc(t('Tap Due if they have already paid it. It turns green and says Paid.'))}</div>`;
 }
 document.addEventListener('click', e => {
   const b = e.target && e.target.closest && e.target.closest('.fb-tg'); if (!b) return;
@@ -788,11 +790,22 @@ document.addEventListener('click', e => {
   f.dataset[key] = b.getAttribute('aria-pressed') === 'true' ? '' : '1';
   f.dispatchEvent(new Event('change', { bubbles: true }));      // redraws the bill from what is stored on the form
 });
-// What was marked Paid, or null (past dates use Previous entry instead).
+// What was marked Paid at joining, or null. With Previous entry the old months and the deposit are saved by applyPreviousEntry instead.
 function enrolPaidOf(form, v, dateName) {
-  if ((v[dateName] || today()) < today()) return null;
+  if (prevOnOf(form)) return null;
   const st = enrolBillState(form); if (!st.rent && !st.dep) return null;
   return { rent: st.rent, deposit: st.dep, mode: form.dataset.fbMode || 'cash' };
+}
+// What the old-months table says, worked out the way applyPreviousEntry saves it.
+function prevRowsTotals(rows) {
+  const cur = ymOf(today()); let total = 0, paid = 0;
+  for (const r of rows || []) {
+    const add = (amt, isPaid) => { if (!(+amt > 0)) return; total += +amt; if (isPaid) paid += +amt; };
+    add(r.rent, r.rentPaid);
+    if (r.ym <= cur && r.ym < cur) add(r.elec, r.elecPaid);        // the running month's electricity is billed from the meter later
+    if (r.ym <= cur) add(r.other, r.otherPaid);
+  }
+  return { months: (rows || []).length, total: round2(total), paid: round2(paid) };
 }
 // Records the payment after the resident is saved and says what was recorded.
 function enrolPaidApply(resId, p) {
@@ -802,19 +815,22 @@ function enrolPaidApply(resId, p) {
 }
 // The summary the owner confirms. Returns true when it was already confirmed; otherwise shows it inside the same
 // window (the form keeps everything typed) and returns false, so nothing is saved yet.
-function enrolConfirmStep(form, v, dateName, who) {
-  const d = v[dateName] || today(); if (d < today()) return true;
+function enrolConfirmStep(form, v, dateName, who, prevRows) {
   if (form.dataset.fbOk === '1') { form.dataset.fbOk = ''; return true; }
-  const st = enrolBillState(form), b = firstBillLines({ checkIn: d, rent: v.rent, deposit: depositOn() ? v.deposit : 0 });
-  const total = round2((b.rent ? b.rent.amount : 0) + (b.deposit ? b.deposit.amount : 0));
-  const paid = round2((b.rent && st.rent ? b.rent.amount : 0) + (b.deposit && st.dep ? b.deposit.amount : 0)), due = round2(total - paid);
+  const d = v[dateName] || today(), prev = !!prevRows, st = enrolBillState(form);
+  const b = firstBillLines({ checkIn: d, rent: v.rent, deposit: depositOn() ? v.deposit : 0 });
+  const old = prev ? prevRowsTotals(prevRows) : null;
+  const rentAmt = !prev && b.rent ? b.rent.amount : 0, depAmt = b.deposit ? b.deposit.amount : 0;
+  const total = round2((old ? old.total : rentAmt) + depAmt);
+  const paid = round2((old ? old.paid : (st.rent ? rentAmt : 0)) + (st.dep ? depAmt : 0)), due = round2(total - paid);
   const line = (x, on) => `<div class="fb-r"><div class="fb-l"><b>${esc(x.label)}</b></div><span class="fb-a">${inr(x.amount)}</span>${badge(on ? 'Paid' : 'Due', on ? 'ok' : 'warn')}</div>`;
+  const oldLine = old ? `<div class="fb-r"><div class="fb-l"><b>${esc(t('Old months ({n})', { n: old.months }))}</b><small>${esc(t('{p} paid · {d} due', { p: inr(old.paid), d: inr(round2(old.total - old.paid)) }))}</small></div><span class="fb-a">${inr(old.total)}</span></div>` : '';
   const mode = form.dataset.fbMode || 'cash';
   const html = `<div id="encf" class="encf">
     <div class="encf-who"><b>${esc(who.name)}</b><small>${esc(who.where)} · ${esc(t('from {d}', { d: fmtDate(d) }))}</small><small>${esc(t('Monthly rent'))} ${inr(+v.rent || 0)}${depositOn() && +v.deposit > 0 ? ` · ${esc(t('Deposit'))} ${inr(+v.deposit)}` : ''}</small></div>
-    ${total > 0 ? `<div class="fb">${b.rent ? line(b.rent, st.rent) : ''}${b.deposit ? line(b.deposit, st.dep) : ''}<div class="fb-t"><span>${esc(t('Total'))}</span><b>${inr(total)}</b></div></div>` : `<div class="note">${esc(b.note || t('Nothing is billed today.'))}</div>`}
-    <div class="fb-sum"><div class="ok-t"><span>${esc(t('Paid now'))}</span><b>${inr(paid)}</b></div><div class="${due > 0 ? 'bad-t' : ''}"><span>${esc(t('Still due'))}</span><b>${inr(due)}</b></div></div>
-    ${paid > 0 ? `<div class="encf-m"><span>${esc(t('Paid by'))}</span>${FB_MODES().map(m => `<button type="button" class="btn sm ${m.v === mode ? 'primary' : ''}" data-act="encfmode" data-m="${m.v}">${esc(m.l)}</button>`).join('')}</div>` : ''}
+    ${total > 0 ? `<div class="fb">${oldLine}${!prev && b.rent ? line(b.rent, st.rent) : ''}${b.deposit ? line(b.deposit, st.dep) : ''}<div class="fb-t"><span>${esc(t('Total'))}</span><b>${inr(total)}</b></div></div>` : `<div class="note">${esc(b.note || t('Nothing is billed today.'))}</div>`}
+    <div class="fb-sum"><div class="ok-t"><span>${esc(t(prev ? 'Paid' : 'Paid now'))}</span><b>${inr(paid)}</b></div><div class="${due > 0 ? 'bad-t' : ''}"><span>${esc(t('Still due'))}</span><b>${inr(due)}</b></div></div>
+    ${!prev && paid > 0 ? `<div class="encf-m"><span>${esc(t('Paid by'))}</span>${FB_MODES().map(m => `<button type="button" class="btn sm ${m.v === mode ? 'primary' : ''}" data-act="encfmode" data-m="${m.v}">${esc(m.l)}</button>`).join('')}</div>` : ''}
     <div class="encf-act"><button type="button" class="btn" data-act="encfback">${esc(t('Back'))}</button><button type="button" class="btn primary" data-act="encfok">${esc(t('Confirm and add resident'))}</button></div></div>`;
   const mb = form.closest('.mbody'), ft = mb && mb.parentElement.querySelector('footer');
   form.style.display = 'none'; if (ft) ft.style.display = 'none';
@@ -955,7 +971,7 @@ A.checkin = (el, opts = {}) => {
       { type: 'section', label: 'Room & money' },
       { name: 'bed', label: 'Room & bed', type: 'select', options: bedOpts, value: pre, required: true },
       { name: 'checkIn', label: 'Check-in date', type: 'date', value: today(), required: true },
-      ...prevEntryFields(),
+      ...prevEntryFields().filter(x => x.name !== 'prevDep'),
       ...meterField(room0 ? room0.id : '', 'meterNow', 'Meter reading now', true),
       { name: 'rent', label: 'Monthly rent (₹)', type: 'number', value: room0 ? bedRent(room0, bed0) : '', min: 0, max: 500000, required: true, hint: t('Filled from the room. Change only for a special deal.') },
       ...(depositOn() ? [{ name: 'deposit', label: 'Security deposit (₹)', type: 'number', value: room0 ? depositFor(bedRent(room0, bed0), room0) : 0, min: 0, max: 500000 }] : []),
@@ -999,7 +1015,7 @@ A.checkin = (el, opts = {}) => {
       const hSlug = loginCodeOf(Store.hostel());
       const depFee = depAmt > 0 ? Math.min(depAmt, Math.max(0, +S().deposit.nonRefundable || 0)) : 0;
       const uPreview = phone10(v.phone) ? `${phone10(v.phone)}.${hSlug}` : slug(v.name);
-      const pastDate = !!v.checkIn && v.checkIn < today();   // a past date uses the Previous entry table; today or later gets the bill below
+      const pastDate = false;   // the bill below is shown for every date (with Previous entry it asks only for the deposit)
       return `<div style="font-size:12px;line-height:1.4"><b>${esc(t('Login'))}:</b> ${esc(uPreview)} / ${esc(phone10(v.phone) || '—')}${pastDate ? `<br><b>${esc(t('First Rent'))}:</b> ${inr(cCalc.amount)} (${cCalc.occupiedDays}/${cCalc.totalDays} ${esc(t('days'))} · ${inr(cCalc.dailyRate)}/${esc(t('day'))}) + ${inr(depAmt)} ${esc(t('deposit'))}` : ''}${depFee > 0 ? `<br><b>${esc(t('Non-refundable fee'))}:</b> ${inr(depFee)} <span class="mute">(${esc(t('part of the deposit, kept at checkout'))})</span>` : ''}${pastDate ? `<br><small class="mute">${esc(cCalc.formula)}</small>` : ''}</div>${pastDate ? '' : enrolBillHtml(v, 'checkIn')}`;
     },
     onSubmit: async (v, form) => {
@@ -1025,11 +1041,11 @@ A.checkin = (el, opts = {}) => {
       const mp = meterReadingProblem(roomId, v.meterNow, { reset: v.meterNowReset, oldFinal: v.meterNowOldFinal });
       if (mp) return mp;
       const prevRows = prevEntryRead(form, v); if (prevRows && prevRows.error) return prevRows.error;
-      if (!prevRows && !enrolConfirmStep(form, v, 'checkIn', { name: v.name, where: `${t('Room')} ${roomName(roomId)}-${bed}` })) return false;
+      if (!enrolConfirmStep(form, v, 'checkIn', { name: v.name, where: `${t('Room')} ${roomName(roomId)}-${bed}` }, prevRows)) return false;
       const files = req.map((d, i) => ({ type: d, file: (v['doc' + i] || [])[0] })).filter(x => x.file);
       // what is finished once the resident exists, today or after the fee has been paid
       const rest = {
-        pv: !!pvForm, prevRows: prevRows || null, prevType: v.prevType || '', paidTill: v.prevType !== 'monthly' ? v.paidTill || '' : '', depositPaid: depositOn() && !!v.prevDep,
+        pv: !!pvForm, prevRows: prevRows || null, prevType: v.prevType || '', paidTill: v.prevType !== 'monthly' ? v.paidTill || '' : '', depositPaid: depositOn() && enrolBillState(form).dep,
         enrol: prevRows ? null : enrolPaidOf(form, v, 'checkIn'),
         login: !!v.login, inquiryId: (opts && opts.inquiryId) || '',
         person: { guardianRelation: v.guardianRel || '', ...(pvForm ? { gender: pvForm.gender, dob: pvForm.dob, policeStation: pvForm.police_station, district: pvForm.district, state: pvForm.state, fatherName: pvForm.father_name } : {}) },
@@ -2284,7 +2300,7 @@ A.signupok = el => {
       { name: 'rent', label: 'Monthly rent (₹)', type: 'number', min: 0, required: true, info: t('Filled from the room when you pick a bed. Change it if this resident pays something else.') },
       ...(depositOn() ? [{ name: 'deposit', label: 'Security deposit (₹)', type: 'number', min: 0, value: 0 }] : []),
       { name: 'from', label: 'Staying from', type: 'date', value: today(), required: true, info: t('The first rent bill is worked out from this date.') },
-      ...prevEntryFields(),
+      ...prevEntryFields().filter(x => x.name !== 'prevDep'),
       ...meterField(free[0] ? free[0].room.id : '', 'meterNow', 'Meter reading now', true),
       { name: 'food', label: 'Takes mess food', type: 'checkbox', value: true },
       ...(accOn() ? [{ name: 'acc', label: 'Accessories given with the bed', type: 'multi', options: accItems().map(x => ({ v: x, l: x })), value: accItems(), full: true }] : []),
@@ -2305,12 +2321,12 @@ A.signupok = el => {
       const mp = meterReadingProblem(roomId, v.meterNow, { reset: v.meterNowReset, oldFinal: v.meterNowOldFinal });
       if (mp) return mp;
       const prevRows = prevEntryRead(form, v, 'from'); if (prevRows && prevRows.error) return prevRows.error;
-      if (!prevRows && !enrolConfirmStep(form, v, 'from', { name: a.name, where: `${t('Room')} ${roomName(roomId)}-${bed}` })) return false;
+      if (!enrolConfirmStep(form, v, 'from', { name: a.name, where: `${t('Room')} ${roomName(roomId)}-${bed}` }, prevRows)) return false;
       try { if (!prevRows && !meterResetNow(roomId, v, 'meterNow', v.from)) moveReading(roomId, v.meterNow, v.from); } catch (e) { return e.message; }
       const r = admitSignup(a.id, { roomId, bed, rent: v.rent, deposit: v.deposit || 0, checkIn: v.from, ...(prevRows && prevRows[0] ? { firstRent: prevRows[0].rent } : {}), food: v.food, accessories: accOn() ? (v.acc || []) : null });
       if (prevRows) {
         try {
-          const pr = applyPreviousEntry(r.id, prevRows, { type: v.prevType, paidTill: v.prevType !== 'monthly' ? v.paidTill : '', depositPaid: depositOn() && !!v.prevDep });
+          const pr = applyPreviousEntry(r.id, prevRows, { type: v.prevType, paidTill: v.prevType !== 'monthly' ? v.paidTill : '', depositPaid: depositOn() && enrolBillState(form).dep });
           toast(t('Previous entry saved: {n} old bills, {a} marked paid', { n: pr.invoices + 1, a: inr(pr.paid) }), 'ok');
         } catch (e) { toast(t('Resident saved, but the old bills could not be added: {m}', { m: e.message }), 'bad'); }
       }
