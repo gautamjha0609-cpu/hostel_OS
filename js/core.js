@@ -848,7 +848,7 @@ const needle = (key, ...vals) => { const q = (ui.q[key] || '').toLowerCase().tri
 function table(cols, rows, o = {}) {
   if (!rows.length) return `<div class="tbl-wrap">${empty(o.emptyT || 'Nothing here yet', o.empty || '')}</div>`;
   const per = o.per || 50, key = o.key || 'x', lim = ui.lim[key] || per, shown = rows.slice(0, lim);
-  return `<div class="tbl-wrap"><table class="tbl stack-m"><thead><tr>${cols.map(c => `<th class="${c.cls || ''}">${esc(t(c.h))}</th>`).join('')}</tr></thead><tbody>${shown.map(r => `<tr>${cols.map(c => `<td data-l="${esc(t(c.h))}" class="${c.cls || ''} ${c.acts ? 'acts-td' : ''}">${c.acts ? `<div class="acts">${c.f(r)}</div>` : c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table>${rows.length > lim ? `<div style="padding:12px;text-align:center"><button class="btn sm" data-act="more" data-key="${key}" data-per="${per}">${esc(t('Show more ({n} left)', { n: rows.length - lim }))}</button></div>` : ''}</div>`;
+  return `<div class="tbl-wrap"><table class="tbl stack-m"><thead><tr>${cols.map(c => `<th class="${c.cls || ''}">${esc(t(c.h))}</th>`).join('')}</tr></thead><tbody>${shown.map(r => `<tr>${cols.map(c => `<td data-l="${esc(t(c.h))}" class="${c.cls || ''} ${c.acts ? 'acts-td' : ''}">${c.acts ? `<div class="acts">${c.f(r)}</div>` : c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table>${rows.length > lim ? `<div style="padding:12px;text-align:center"><button class="btn sm" data-act="more" data-key="${key}" data-per="${per}" data-step="10">${esc(t('View more'))}</button></div>` : ''}</div>`;
 }
 function barChart(labels, series, colors) {
   const W = 560, H = 210, L = 44, B = 26, P = 8, max = Math.max(1, ...series.flat()) * 1.12;

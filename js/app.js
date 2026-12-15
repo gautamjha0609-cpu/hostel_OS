@@ -734,7 +734,8 @@ A.msubmit = () => modalSubmit && modalSubmit();
 A.mdanger = () => modalDanger && modalDanger();
 A.tab = el => { ui.tab[el.dataset.key] = el.dataset.tab; render(); };
 A.flt = el => { ui.flt[el.dataset.key] = el.dataset.v; render(); };
-A.more = el => { ui.lim[el.dataset.key] = (ui.lim[el.dataset.key] || +el.dataset.per) + +el.dataset.per; render(); };
+// "View more": a list shows its first rows, every tap adds the next 10 (data-step; data-per is how many show at first)
+A.more = el => { ui.lim[el.dataset.key] = (ui.lim[el.dataset.key] || +el.dataset.per) + (+el.dataset.step || +el.dataset.per); render(); };
 // Light (default) → Dark → Automatic → Light. "Automatic" follows the phone's own setting.
 const themeNow = () => document.documentElement.dataset.theme || '';
 function themeIcon() { const v = themeNow(); return v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'contrast'; }
@@ -1058,8 +1059,8 @@ async function boot() {
   if (typeof Pwa !== 'undefined') Pwa.start();
 }
 
-/* Any list of more than 6 rows shows the first 6 and a "View all (n)" button, so a screen never turns into one very
- * long scroll. Lists inside pop-ups and the roll call (where every row has to be in reach) are left alone. */
+/* Any list of more than 6 rows shows the first 6 and a "View more" button that adds the next 10 each time, so a screen
+ * never turns into one very long scroll. Lists inside pop-ups and the roll call (where every row has to be in reach) are left alone. */
 const FOLD_AT = 6, FOLD_SKIP_PAGES = ['attendance'];
 // A long list with nothing under it folds ("View all"). With more content under it the list scrolls inside itself instead,
 // so the rest of the page stays reachable; it keeps a gutter on both sides to start the page scroll from.
@@ -1078,18 +1079,19 @@ function foldLongLists(root) {
     if (g.closest('#modalRoot') || g.dataset.nofold != null || g.classList.contains('nofold') || g.nextElementSibling && g.nextElementSibling.classList.contains('fold-btn')) return;
     const rows = [...g.children].filter(x => x.classList.contains('li') || x.classList.contains('apv') || x.classList.contains('stk') || x.classList.contains('prc') || x.classList.contains('prow') || x.classList.contains('swp-wrap') || (g.classList.contains('stack') && x.classList.contains('card')));
     if (rows.length <= FOLD_AT) return;
-    // One rule everywhere: a long list shows its first rows and a View all button. No scrolling inside a panel.
+    // One rule everywhere: a long list shows its first rows and a View more button. No scrolling inside a panel.
     rows.slice(FOLD_AT).forEach(x => x.classList.add('fold-hide'));
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'btn sm ghost block fold-btn'; b.dataset.act = 'foldgrp'; b.dataset.n = rows.length;
-    b.textContent = t('View all ({n})', { n: rows.length });
+    b.type = 'button'; b.className = 'btn sm ghost block fold-btn'; b.dataset.act = 'foldgrp';
+    b.textContent = t('View more');
     g.after(b);
   });
 }
 A.foldgrp = el => {
   const g = el.previousElementSibling; if (!g) return;
-  const open = g.classList.toggle('unfolded');
-  el.textContent = open ? t('Show less') : t('View all ({n})', { n: el.dataset.n });
+  const hidden = [...g.children].filter(x => x.classList.contains('fold-hide'));
+  hidden.slice(0, 10).forEach(x => x.classList.remove('fold-hide'));
+  if (hidden.length <= 10) el.remove();
 };
 
 /* Explanatory sentences never sit on the screen: a long grey hint under a heading or card becomes the "i" button

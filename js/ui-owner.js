@@ -758,7 +758,7 @@ function prevEntryFields() {
   // old bills of earlier months are part of the plan (js/plans-core.js)
   if (!inPlan('backdate')) return [{ type: 'html', html: `<button type="button" class="note pl-note" data-act="upgradenote">${ico('lock', 'sm')} ${esc(t('Adding old months (previous entry) comes with a higher plan.'))}</button>` }];
   return [
-    { name: 'prevOn', label: 'Previous entry (already staying before today)', type: 'checkbox', value: false, full: true, info: t('Tick this to add the old rent, electricity and payments of a resident who joined in the past. It switches on by itself when the date is in the past; you can still turn it on or off.') },
+    { name: 'prevOn', label: 'Previous entry (already staying before today)', type: 'checkbox', value: false, hidden: true, full: true, info: t('Shown only when the date they moved in is before today. It stays on until the date is today again.') },
     { name: 'prevType', label: 'How did they pay?', type: 'select', value: 'monthly', hidden: true, full: true, options: [{ v: 'monthly', l: t('Monthly') }, { v: 'yearly', l: t('Yearly') }, { v: 'custom', l: t('Custom (paid up to a date)') }] },
     { name: 'paidTill', label: 'Paid till (date)', type: 'date', hidden: true },
     { name: 'paidTotal', label: 'Total amount paid (₹)', type: 'number', min: 0, max: 100000000, hidden: true },
@@ -766,10 +766,71 @@ function prevEntryFields() {
     { type: 'html', key: 'prevTable', hidden: true, html: '<div id="prevTbl"></div>' },
   ];
 }
+/* ---- Bill for joining: shown at the end of the check-in and admit forms for someone who joins today (or later).
+ * Rent and deposit each have a Due / Paid button (Due until tapped). On "Add", a summary pops up first; the resident is only
+ * saved when the owner confirms it, and what was marked Paid is recorded as ONE payment in the same step. ---- */
+const FB_MODES = () => [{ v: 'cash', l: t('Cash') }, { v: 'upi', l: 'UPI' }, { v: 'bank', l: t('Bank transfer') }];
+const enrolBillState = form => ({ rent: !!form && form.dataset.fbRent === '1', dep: !!form && form.dataset.fbDep === '1' });
+function enrolBillHtml(v, dateName) {
+  const d = v[dateName] || today(); if (d < today()) return '';
+  const st = enrolBillState($('#mform')), b = firstBillLines({ checkIn: d, rent: v.rent, deposit: depositOn() ? v.deposit : 0 });
+  const row = (k, x, on) => `<div class="fb-r"><div class="fb-l"><b>${esc(x.label)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</div><span class="fb-a">${inr(x.amount)}</span><button type="button" class="pt-tg fb-tg ${on ? 'on' : ''}" data-k="${k}" aria-pressed="${on ? 'true' : 'false'}"><i></i><span>${esc(t(on ? 'Paid' : 'Due'))}</span></button></div>`;
+  const rows = (b.rent ? row('rent', b.rent, st.rent) : '') + (b.deposit ? row('dep', b.deposit, st.dep) : '');
+  const note = b.note ? `<div class="note">${esc(b.note)}</div>` : '';
+  if (!rows) return note;
+  const tot = round2((b.rent ? b.rent.amount : 0) + (b.deposit ? b.deposit.amount : 0));
+  return `<div class="fb"><div class="fb-h">${esc(t('Bill for joining'))}</div>${rows}<div class="fb-t"><span>${esc(t('Total'))}</span><b>${inr(tot)}</b></div></div>${note}<div class="mute" style="font-size:12px">${esc(t('Tap Due if they have already paid it. It turns green and says Paid.'))}</div>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target && e.target.closest && e.target.closest('.fb-tg'); if (!b) return;
+  e.preventDefault(); const f = b.closest('form'); if (!f) return;
+  const key = b.dataset.k === 'rent' ? 'fbRent' : 'fbDep';
+  f.dataset[key] = b.getAttribute('aria-pressed') === 'true' ? '' : '1';
+  f.dispatchEvent(new Event('change', { bubbles: true }));      // redraws the bill from what is stored on the form
+});
+// What was marked Paid, or null (past dates use Previous entry instead).
+function enrolPaidOf(form, v, dateName) {
+  if ((v[dateName] || today()) < today()) return null;
+  const st = enrolBillState(form); if (!st.rent && !st.dep) return null;
+  return { rent: st.rent, deposit: st.dep, mode: form.dataset.fbMode || 'cash' };
+}
+// Records the payment after the resident is saved and says what was recorded.
+function enrolPaidApply(resId, p) {
+  if (!p) return;
+  try { const o = receiveAtCheckIn(resId, p); if (o.paid > 0) toast(t('{a} received and saved in Transactions', { a: inr(o.paid) }), 'ok'); }
+  catch (e) { toast(t('Resident saved, but the payment could not be recorded: {m}', { m: e.message }), 'bad'); }
+}
+// The summary the owner confirms. Returns true when it was already confirmed; otherwise shows it inside the same
+// window (the form keeps everything typed) and returns false, so nothing is saved yet.
+function enrolConfirmStep(form, v, dateName, who) {
+  const d = v[dateName] || today(); if (d < today()) return true;
+  if (form.dataset.fbOk === '1') { form.dataset.fbOk = ''; return true; }
+  const st = enrolBillState(form), b = firstBillLines({ checkIn: d, rent: v.rent, deposit: depositOn() ? v.deposit : 0 });
+  const total = round2((b.rent ? b.rent.amount : 0) + (b.deposit ? b.deposit.amount : 0));
+  const paid = round2((b.rent && st.rent ? b.rent.amount : 0) + (b.deposit && st.dep ? b.deposit.amount : 0)), due = round2(total - paid);
+  const line = (x, on) => `<div class="fb-r"><div class="fb-l"><b>${esc(x.label)}</b></div><span class="fb-a">${inr(x.amount)}</span>${badge(on ? 'Paid' : 'Due', on ? 'ok' : 'warn')}</div>`;
+  const mode = form.dataset.fbMode || 'cash';
+  const html = `<div id="encf" class="encf">
+    <div class="encf-who"><b>${esc(who.name)}</b><small>${esc(who.where)} · ${esc(t('from {d}', { d: fmtDate(d) }))}</small><small>${esc(t('Monthly rent'))} ${inr(+v.rent || 0)}${depositOn() && +v.deposit > 0 ? ` · ${esc(t('Deposit'))} ${inr(+v.deposit)}` : ''}</small></div>
+    ${total > 0 ? `<div class="fb">${b.rent ? line(b.rent, st.rent) : ''}${b.deposit ? line(b.deposit, st.dep) : ''}<div class="fb-t"><span>${esc(t('Total'))}</span><b>${inr(total)}</b></div></div>` : `<div class="note">${esc(b.note || t('Nothing is billed today.'))}</div>`}
+    <div class="fb-sum"><div class="ok-t"><span>${esc(t('Paid now'))}</span><b>${inr(paid)}</b></div><div class="${due > 0 ? 'bad-t' : ''}"><span>${esc(t('Still due'))}</span><b>${inr(due)}</b></div></div>
+    ${paid > 0 ? `<div class="encf-m"><span>${esc(t('Paid by'))}</span>${FB_MODES().map(m => `<button type="button" class="btn sm ${m.v === mode ? 'primary' : ''}" data-act="encfmode" data-m="${m.v}">${esc(m.l)}</button>`).join('')}</div>` : ''}
+    <div class="encf-act"><button type="button" class="btn" data-act="encfback">${esc(t('Back'))}</button><button type="button" class="btn primary" data-act="encfok">${esc(t('Confirm and add resident'))}</button></div></div>`;
+  const mb = form.closest('.mbody'), ft = mb && mb.parentElement.querySelector('footer');
+  form.style.display = 'none'; if (ft) ft.style.display = 'none';
+  mb.insertAdjacentHTML('beforeend', html); mb.scrollTop = 0;
+  return false;
+}
+// Back to the form (or on to saving): the summary is emptied and the form and its buttons come back.
+function encfClose() { const f = $('#mform'), c = $('#encf'); if (c) c.outerHTML = ''; if (f) { f.style.display = ''; const ft = f.closest('.mbody').parentElement.querySelector('footer'); if (ft) ft.style.display = ''; } return f; }
+A.encfback = () => { const f = encfClose(); if (f) f.dataset.fbOk = ''; };
+A.encfmode = el => { const f = $('#mform'); if (f) f.dataset.fbMode = el.dataset.m; $$('[data-act=encfmode]').forEach(b => b.classList.toggle('primary', b === el)); };
+A.encfok = () => { const f = encfClose(); if (!f) return; f.dataset.fbOk = '1'; f.dispatchEvent(new Event('submit', { cancelable: true })); };
 // Shared onChange for both forms. dateName = the field that holds the date they moved in.
 function prevEntryOnChange(v, form, changed, dateName) {
-  const d = v[dateName];
-  if (changed === dateName && form.elements.prevOn) form.elements.prevOn.checked = !!d && d < today();
+  const d = v[dateName], pv = form.elements.prevOn;
+  // The switch exists only for a past date, and then it stays on (a past date always means old bills); today's date hides it again.
+  if (pv && !form.dataset.prevRes) { const past = !!d && d < today(); showField(form, 'prevOn', past); pv.checked = past; }
   if (form.elements.prevOn && (changed === undefined || [dateName, 'prevOn', 'prevType', 'paidTill', 'paidTotal', 'rent', 'bed'].includes(changed))) prevEntryRefresh(form, { ...v, checkIn: d }, changed);
 }
 /* ---- Previous entry: the old-bills cards inside the check-in form ----
@@ -803,12 +864,13 @@ function prevEntryRefresh(form, v, changed) {
     : t('Edit any amount. Leave electricity empty if there is nothing to add.');
   box.innerHTML = `<div class="pt-info ${lump && cov.length ? 'ok' : ''}">${esc(info)}</div>
     ${rows.map(x => {
-      const k = keep[x.ym] || {}, lockE = x.future, why = x.future ? t('Not added for a month that has not come yet') : '';
+      // this month's electricity is billed at the end of the month, so it cannot be typed yet
+      const k = keep[x.ym] || {}, lockE = x.future, lockEl = x.future || x.ym >= ymOf(today()), why = x.future ? t('Not added for a month that has not come yet') : '', whyEl = x.future ? why : lockEl ? t('Electricity is billed at the end of the month') : '';
       const sr = x.locked ? true : k.sr != null ? k.sr : x.rentPaid, se = k.se != null && +k.elec > 0 ? k.se : true, so = k.so != null && +k.other > 0 ? k.so : true;
       const rentCell = ptCell('rent', x.rent, sr, x.locked, x.locked ? t('Covered by the amount paid till {d}', { d: fmtDate(paidTill) }) : '').replace('class="pt-c off"', 'class="pt-c off locked"');
       return `<div class="pt-card ${x.locked ? 'is-paid' : ''} ${x.future ? 'is-future' : ''}" data-ym="${x.ym}">
         <div class="pt-h"><b>${esc(fmtYM(x.ym))}</b>${x.locked ? `<span class="badge ok">${esc(t(x.future ? 'Advance paid' : 'Paid'))}</span>` : x.future ? `<span class="badge">${esc(t('Upcoming'))}</span>` : ''}</div>
-        <div class="pt-g">${rentCell}${ptCell('elec', k.elec || '', lockE ? false : se, lockE, why)}${ptCell('other', lockE ? 0 : (k.other != null && k.other !== '' ? k.other : 0), lockE ? false : so, lockE, why)}</div></div>`;
+        <div class="pt-g">${rentCell}${ptCell('elec', lockEl ? '' : k.elec || '', lockEl ? false : se, lockEl, whyEl)}${ptCell('other', lockE ? 0 : (k.other != null && k.other !== '' ? k.other : 0), lockE ? false : so, lockE, why)}</div></div>`;
     }).join('')}`;
 }
 document.addEventListener('input', e => {
@@ -819,7 +881,7 @@ document.addEventListener('input', e => {
   else if (!has && !was) { tg.classList.add('na'); tg.classList.remove('on'); tg.disabled = true; tg.setAttribute('aria-pressed', 'false'); tg.querySelector('span').textContent = '—'; }
 });
 document.addEventListener('click', e => {
-  const b = e.target && e.target.closest && e.target.closest('.pt-tg'); if (!b || b.disabled) return;
+  const b = e.target && e.target.closest && e.target.closest('.pt-tg'); if (!b || b.disabled || b.classList.contains('fb-tg')) return;
   e.preventDefault(); const on = b.getAttribute('aria-pressed') !== 'true';
   b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', on); b.querySelector('span').textContent = t(on ? 'Paid' : 'Due');
 });
@@ -937,7 +999,8 @@ A.checkin = (el, opts = {}) => {
       const hSlug = loginCodeOf(Store.hostel());
       const depFee = depAmt > 0 ? Math.min(depAmt, Math.max(0, +S().deposit.nonRefundable || 0)) : 0;
       const uPreview = phone10(v.phone) ? `${phone10(v.phone)}.${hSlug}` : slug(v.name);
-      return `<div style="font-size:12px;line-height:1.4"><b>${esc(t('Login'))}:</b> ${esc(uPreview)} / ${esc(phone10(v.phone) || '—')}<br><b>${esc(t('First Rent'))}:</b> ${inr(cCalc.amount)} (${cCalc.occupiedDays}/${cCalc.totalDays} ${esc(t('days'))} · ${inr(cCalc.dailyRate)}/${esc(t('day'))}) + ${inr(depAmt)} ${esc(t('deposit'))}${depFee > 0 ? `<br><b>${esc(t('Non-refundable fee'))}:</b> ${inr(depFee)} <span class="mute">(${esc(t('part of the deposit, kept at checkout'))})</span>` : ''}<br><small class="mute">${esc(cCalc.formula)}</small></div>`;
+      const pastDate = !!v.checkIn && v.checkIn < today();   // a past date uses the Previous entry table; today or later gets the bill below
+      return `<div style="font-size:12px;line-height:1.4"><b>${esc(t('Login'))}:</b> ${esc(uPreview)} / ${esc(phone10(v.phone) || '—')}${pastDate ? `<br><b>${esc(t('First Rent'))}:</b> ${inr(cCalc.amount)} (${cCalc.occupiedDays}/${cCalc.totalDays} ${esc(t('days'))} · ${inr(cCalc.dailyRate)}/${esc(t('day'))}) + ${inr(depAmt)} ${esc(t('deposit'))}` : ''}${depFee > 0 ? `<br><b>${esc(t('Non-refundable fee'))}:</b> ${inr(depFee)} <span class="mute">(${esc(t('part of the deposit, kept at checkout'))})</span>` : ''}${pastDate ? `<br><small class="mute">${esc(cCalc.formula)}</small>` : ''}</div>${pastDate ? '' : enrolBillHtml(v, 'checkIn')}`;
     },
     onSubmit: async (v, form) => {
       if (residents().some(r => r.status !== 'left' && r.phone === phone10(v.phone))) return 'A resident with this mobile number already exists';
@@ -962,10 +1025,12 @@ A.checkin = (el, opts = {}) => {
       const mp = meterReadingProblem(roomId, v.meterNow, { reset: v.meterNowReset, oldFinal: v.meterNowOldFinal });
       if (mp) return mp;
       const prevRows = prevEntryRead(form, v); if (prevRows && prevRows.error) return prevRows.error;
+      if (!prevRows && !enrolConfirmStep(form, v, 'checkIn', { name: v.name, where: `${t('Room')} ${roomName(roomId)}-${bed}` })) return false;
       const files = req.map((d, i) => ({ type: d, file: (v['doc' + i] || [])[0] })).filter(x => x.file);
       // what is finished once the resident exists, today or after the fee has been paid
       const rest = {
         pv: !!pvForm, prevRows: prevRows || null, prevType: v.prevType || '', paidTill: v.prevType !== 'monthly' ? v.paidTill || '' : '', depositPaid: depositOn() && !!v.prevDep,
+        enrol: prevRows ? null : enrolPaidOf(form, v, 'checkIn'),
         login: !!v.login, inquiryId: (opts && opts.inquiryId) || '',
         person: { guardianRelation: v.guardianRel || '', ...(pvForm ? { gender: pvForm.gender, dob: pvForm.dob, policeStation: pvForm.police_station, district: pvForm.district, state: pvForm.state, fatherName: pvForm.father_name } : {}) },
       };
@@ -1027,6 +1092,7 @@ async function finishCheckIn(r, x) {
       toast(t('Previous entry saved: {n} old bills, {a} marked paid', { n: pr.invoices + 1, a: inr(pr.paid) }), 'ok');
     } catch (e) { toast(t('Resident saved, but the old bills could not be added: {m}', { m: e.message }), 'bad'); }
   }
+  if (x.enrol) enrolPaidApply(r.id, x.enrol);
   let login = null;
   if (x.login) login = await createResidentLogin(r).catch(e => { toast(t('Login not created: {m}', { m: e.message }), 'bad'); return null; });
   Store.patch(r.id, x.person || {});
@@ -1306,7 +1372,7 @@ PAGES.residents = {
     })).join(''), t('They filled the form themselves. Open one to check it, give them a bed and set the rent.')) : ''}
       ${typeof deskWaitingList === 'function' ? deskWaitingList() : ''}
       <div class="tool">${searchBox('res', 'Search name, mobile, room')}${chips('res', [['active', 'Living'], ['due', 'With dues'], ['notice', 'On notice'], ['left', 'Left'], ['all', 'All']], 'active')}</div>
-      ${list.length ? `<div class="group">${list.slice(0, ui.lim.res || 60).map(r => { const due = resDue(r.id); return li({ lead: avatar(r.name), t: r.name, d: `${roomName(r.roomId)}-${r.bed} · ${r.phone}${r.status !== 'active' ? ' · ' + t(r.status === 'left' ? 'Left' : 'On notice') : ''}`, end: due ? `<b class="${resOverdue(r.id) ? 'bad-t' : ''}">${inr(due)}</b>` : badge('Paid', 'ok'), act: 'go', attrs: `data-to="residents/${r.id}"` }); }).join('')}</div>${list.length > (ui.lim.res || 60) ? `<div style="text-align:center;margin-top:12px">${btn('Show more', 'more', 'data-key="res" data-per="60"', 'sm')}</div>` : ''}` : `<div class="card">${empty('No residents found', 'Try another search or filter.')}</div>`}`;
+      ${list.length ? `<div class="group">${list.slice(0, ui.lim.res || 60).map(r => { const due = resDue(r.id); return li({ lead: avatar(r.name), t: r.name, d: `${roomName(r.roomId)}-${r.bed} · ${r.phone}${r.status !== 'active' ? ' · ' + t(r.status === 'left' ? 'Left' : 'On notice') : ''}`, end: due ? `<b class="${resOverdue(r.id) ? 'bad-t' : ''}">${inr(due)}</b>` : badge('Paid', 'ok'), act: 'go', attrs: `data-to="residents/${r.id}"` }); }).join('')}</div>${list.length > (ui.lim.res || 60) ? `<div style="text-align:center;margin-top:12px">${btn('View more', 'more', 'data-key="res" data-per="60" data-step="10"', 'sm')}</div>` : ''}` : `<div class="card">${empty('No residents found', 'Try another search or filter.')}</div>`}`;
   },
 };
 // This month's bill, line by line, with what is still due. Earlier months show only as one total, if unpaid.
@@ -1338,11 +1404,11 @@ function residentDetail(id) {
   const showFin = can('payments');
   const due = resDue(id), inv = resInvoices(id).slice().reverse(), pays = resPays(id);
   const living = r.status !== 'left';
-  const pen = penaltyDue(id), ahead = advPaidAhead(id);
+  const pen = penaltyDue(id), paidTill = rentPaidTill(id);
   const ld = Store.all('laundry').filter(l => l.resId === id && ymOf(l.date) === ymOf(today()));
   return `<div class="row" style="margin:6px 0 10px">${btn('Residents', 'go', 'data-to="residents"', 'ghost sm', 'back')}</div>
     <div class="hero ${showFin && due ? '' : 'ok'}"><div class="row nw" style="gap:14px">${avatar(r.name)}<div style="min-width:0;flex:1"><b style="font-size:20px">${esc(r.name)}</b><div class="muted sm">${esc(roomName(r.roomId))}-${esc(r.bed)} · ${t('since')} ${fmtDate(r.checkIn)}${r.status === 'left' ? ' · ' + t('left') + ' ' + fmtDate(r.left) : ''}</div></div></div>
-      ${showFin ? `<div style="margin-top:14px" class="muted sm">${esc(t(due ? 'Total due' : 'No dues'))}</div><div class="big">${inr(due)}</div>${r.credit > 0 ? `<div class="sm">${esc(t('Advance credit'))}: ${inr(r.credit)}</div>` : ''}${pen > 0 ? `<div class="sm bad-t">${esc(t('Includes penalty'))}: ${inr(pen)}</div>` : ''}${ahead.length ? `<div class="sm ok-t">${esc(t('Rent paid up to {m}', { m: fmtYM(ahead[ahead.length - 1]) }))}</div>` : ''}` : ''}
+      ${showFin ? `<div style="margin-top:14px" class="muted sm">${esc(t(due ? 'Total due' : 'No dues'))}</div><div class="big">${inr(due)}</div>${r.credit > 0 || pen > 0 || paidTill ? `<div class="hchips">${r.credit > 0 ? `<span class="hchip">${ico('wallet', 'sm')}${esc(t('Advance credit'))}: ${inr(r.credit)}</span>` : ''}${paidTill ? `<span class="hchip">${ico('check', 'sm')}${esc(t('Rent paid up to {m}', { m: fmtDate(paidTill) }))}</span>` : ''}${pen > 0 ? `<span class="hchip warn">${ico('alert', 'sm')}${esc(t('Includes penalty'))}: ${inr(pen)}</span>` : ''}</div>` : ''}` : ''}
       <div class="row" style="margin-top:14px">${showFin && living ? btn('Record payment', 'pay', `data-res="${id}"`, 'primary sm', 'rupee') : ''}${showFin && due ? btn('Send bill', 'sendbill', `data-res="${id}"`, 'sm', 'wa') : `<a class="btn sm" href="${esc(waUrl(r.phone, `Hi ${r.name.split(' ')[0]}, `))}" target="_blank" rel="noopener">${ico('wa', 'sm')}WhatsApp</a>`}<a class="btn sm" href="tel:${esc(r.phone)}">${ico('phone', 'sm')}${esc(t('Call'))}</a></div></div>
     ${typeof onbFeeCard === 'function' ? onbFeeCard(r) : ''}
     <div class="grid g2" style="margin-top:14px">
@@ -1642,12 +1708,25 @@ A.resnotice = el => {
 A.resout = el => {
   const r = resById(el.dataset.id);
   if (!r) return toast('Resident not found', 'bad');
-
+  // The notice-shortfall rules in Settings only work if the form says how much notice this resident gave.
+  const cfgOut = S().checkout || {}, needNotice = cfgOut.shortfallPenalty !== false && (cfgOut.noticeDaysRequired ?? 30) > 0, reqDays = +(cfgOut.noticeDaysRequired ?? 30);
+  const noticeOf = v => {
+    if (!needNotice) return {};
+    if (v.noticeMode === 'served') return { noticeDate: addDays(v.date || today(), -reqDays) };
+    if (v.noticeMode === 'date' && v.noticeDate) return { noticeDate: v.noticeDate };
+    return v.noticeMode === 'none' || v.noticeMode === 'date' ? { applyShortfall: true } : {};
+  };
   formModal({
     title: `${t('Check out & Settlement')} · ${r.name}`,
     submit: t('Settle Accounts & Check out'),
     fields: [
       { name: 'date', label: 'Checkout date', type: 'date', value: today(), required: true },
+      ...(needNotice ? [
+        { name: 'noticeMode', label: 'Notice given', type: 'select', value: r.noticeDate ? 'date' : 'none', full: true,
+          info: t('Needed for the notice rule in Settings ({n} days). If the notice is short, the fee you set there is charged.', { n: reqDays }),
+          options: [{ v: 'none', l: t('No notice given') }, { v: 'date', l: t('Notice given on a date') }, { v: 'served', l: t('Full notice period served') }] },
+        { name: 'noticeDate', label: 'Notice given on', type: 'date', value: r.noticeDate || '', hidden: !r.noticeDate, max: today() }
+      ] : []),
       ...meterField(r.roomId, 'meterNow', 'Meter reading now', true),
       { name: 'ded', label: 'Damage / maintenance deductions (₹)', type: 'number', value: 0, min: 0, info: t('Charge for damage or missing items. It is taken from the deposit first. It cannot be more than the deposit held.') },
       ...(r.accessories && (r.accessories.given || []).length ? [{ name: 'accBack', label: 'Accessories handed back (untick anything missing)', type: 'multi', options: r.accessories.given.map(x => ({ v: x, l: x })), value: r.accessories.given, full: true, info: t('These were given at check-in. Anything you untick is recorded as not returned - add a deduction above if it should be charged.') }] : []),
@@ -1687,82 +1766,34 @@ A.resout = el => {
           checkoutDate: v.date || today(),
           deductions: v.ded || 0,
           notes: v.note || '',
-          reading: v.meterNow
+          reading: v.meterNow,
+          ...noticeOf(v)
         });
       } catch (err) {
         return `<div class="note bad">${esc(err.message)}</div>`;
       }
 
-      const elecRow = stmt.elecShare ? `
-        <div style="background:var(--subtle);padding:10px 12px;border-radius:8px;margin:8px 0;font-size:12px;border-left:3px solid var(--accent)">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <b>${esc(t('Final Electricity Reading & Bill'))}:</b>
-            <b class="ok-t" style="font-size:14px">${inr(stmt.elecShare.amount)}</b>
-          </div>
-          <div class="muted xs" style="margin-top:3px">
-            ${esc(t('Room Reading'))}: <b>${num(stmt.elecShare.prev)} → ${num(stmt.elecShare.curr)}</b> (${num(stmt.elecShare.roomUnits)} ${t('units')})<br>
-            ${esc(t('Resident share'))}: ${num(stmt.elecShare.units)} units - ${num(stmt.elecShare.free)} free = <b>${num(stmt.elecShare.billable)} billable units</b> @ ₹${stmt.elecShare.rate}/unit
-          </div>
-        </div>
-      ` : '';
-
-      let bannerHtml = '';
+      const mode = (v.payMode || 'UPI').toUpperCase();
+      let result;
       if (stmt.refund > 0) {
-        bannerHtml = `
-          <div class="card" style="background:rgba(52,199,89,0.1);border:1px solid rgba(52,199,89,0.3);padding:12px;border-radius:8px;margin-top:10px">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <div>
-                <b style="color:var(--ok);font-size:15px">${esc(t('Net Refund to Resident'))}</b>
-                <div class="xs muted">${esc(t('Refundable deposit {d} - Dues & deductions {l}', { d: inr(stmt.availableDepositAndCredit), l: inr(stmt.totalLiabilities) }))}</div>
-              </div>
-              <div style="font-size:20px;font-weight:800;color:var(--ok)">${inr(stmt.refund)}</div>
-            </div>
-            <div class="xs" style="margin-top:6px;color:var(--ok)">
-              ${v.settleAction === 'refund_later' ? esc(t('Will wait for owner approval in Inbox.')) : esc(t('Will be refunded immediately via {m} and resident account closed with ₹0 due ✓', { m: (v.payMode || 'UPI').toUpperCase() }))}
-            </div>
-          </div>
-        `;
+        result = settleResult('ok', t('Net Refund to Resident'), inr(stmt.refund), t('Refundable deposit {d} - Dues & deductions {l}', { d: inr(stmt.availableDepositAndCredit), l: inr(stmt.totalLiabilities) }),
+          v.settleAction === 'refund_later' ? t('Will wait for owner approval in Inbox.') : t('Will be refunded immediately via {m} and resident account closed with ₹0 due ✓', { m: mode }));
       } else if (stmt.balancePayable > 0) {
-        bannerHtml = `
-          <div class="card" style="background:rgba(255,59,48,0.08);border:1px solid rgba(255,59,48,0.25);padding:12px;border-radius:8px;margin-top:10px">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <div>
-                <b style="color:var(--bad);font-size:15px">${esc(t('Net Balance to Collect'))}</b>
-                <div class="xs muted">${esc(t('Dues & deductions {l} - Refundable deposit {d}', { l: inr(stmt.totalLiabilities), d: inr(stmt.availableDepositAndCredit) }))}</div>
-              </div>
-              <div style="font-size:20px;font-weight:800;color:var(--bad)">${inr(stmt.balancePayable)}</div>
-            </div>
-            <div class="xs" style="margin-top:6px">
-              ${v.settleAction === 'waive_balance'
-                ? `<b style="color:var(--accent)">${esc(t('Action: {a} will be waived / discounted. Resident checks out with ₹0 due ✓', { a: inr(stmt.balancePayable) }))}</b>`
-                : v.settleAction === 'leave_debt'
-                ? `<b style="color:var(--bad)">${esc(t('Warning: Resident will leave with {a} unpaid debt hanging under their name.', { a: inr(stmt.balancePayable) }))}</b>`
-                : `<b style="color:var(--ok)">${esc(t('Action: Collect {a} via {m}. All invoices 100% cleared to ₹0 due ✓', { a: inr(stmt.balancePayable), m: (v.payMode || 'UPI').toUpperCase() }))}</b>`
-              }
-            </div>
-          </div>
-        `;
+        result = settleResult('bad', t('Net Balance to Collect'), inr(stmt.balancePayable), t('Dues & deductions {l} - Refundable deposit {d}', { l: inr(stmt.totalLiabilities), d: inr(stmt.availableDepositAndCredit) }),
+          v.settleAction === 'waive_balance' ? t('Action: {a} will be waived / discounted. Resident checks out with ₹0 due ✓', { a: inr(stmt.balancePayable) })
+            : v.settleAction === 'leave_debt' ? t('Warning: Resident will leave with {a} unpaid debt hanging under their name.', { a: inr(stmt.balancePayable) })
+            : t('Action: Collect {a} via {m}. All invoices 100% cleared to ₹0 due ✓', { a: inr(stmt.balancePayable), m: mode }));
       } else {
-        bannerHtml = `
-          <div class="card" style="background:rgba(0,122,255,0.08);border:1px solid rgba(0,122,255,0.25);padding:12px;border-radius:8px;margin-top:10px;text-align:center">
-            <b style="color:var(--accent);font-size:15px">✓ ${esc(t('Accounts Perfectly Balanced (₹0 Due)'))}</b>
-            <div class="xs muted" style="margin-top:4px">${esc(t('Deposit covers exact dues. No additional payment or refund needed.'))}</div>
-          </div>
-        `;
+        result = settleResult('even', t('Accounts Perfectly Balanced (₹0 Due)'), inr(0), t('Deposit covers exact dues. No additional payment or refund needed.'), '');
       }
-
-      return `
-        <div style="margin-bottom:10px">
-          <dl class="kv">
-            ${settleRows(stmt, stmt.unpaidDues)}
-          </dl>
-          ${elecRow}
-          ${bannerHtml}
-        </div>
-      `;
+      return `<div class="sb">${settleRows(stmt, stmt.unpaidDues, { elec: true })}${result}</div>`;
     },
-    onChange: (v, form, ch) => { if (ch === 'meterNow' || ch === 'meterNowReset') meterGuard(form, v, 'meterNow', r.roomId, true); },
+    onChange: (v, form, ch) => {
+      if (needNotice) showField(form, 'noticeDate', v.noticeMode === 'date');
+      if (ch === 'meterNow' || ch === 'meterNowReset') meterGuard(form, v, 'meterNow', r.roomId, true);
+    },
     onSubmit: v => {
+      if (needNotice && v.noticeMode === 'date' && !v.noticeDate) return t('Pick the date the notice was given.');
       // No checkout without the room's meter reading - it decides this resident's electricity share.
       if (orgEnabled('electricity') && (v.meterNow == null || v.meterNow === '' || isNaN(v.meterNow))) return t('Enter the meter reading - a resident cannot be checked out without it');
       const mp = meterReadingProblem(r.roomId, v.meterNow, { reset: v.meterNowReset, oldFinal: v.meterNowOldFinal });
@@ -1785,6 +1816,7 @@ A.resout = el => {
           refundNow,
           refundMode: v.payMode || 'cash',
           refundRef: v.payRef || '',
+          ...noticeOf(v),
           accReturned: r.accessories && (r.accessories.given || []).length ? (v.accBack || []) : undefined
         });
 
@@ -2267,12 +2299,13 @@ A.signupok = el => {
       const el2 = form.elements.rent; if (el2 && !el2.value) el2.value = rent;
       const dep = form.elements.deposit; if (dep && !(+dep.value > 0)) dep.value = depositFor(rent, roomById(String(v.bed).split('|')[0]));
     },
-    preview: v => (v.bed && v.rent >= 0 ? `${esc(t('First bill'))}: ${inr(round2((v.rent || 0) + (v.deposit || 0)))} · ${esc(t('rent is pro-rata from {d}', { d: fmtShort(v.from) }))}` : ''),
+    preview: v => (v.bed && v.rent >= 0 ? enrolBillHtml(v, 'from') : ''),
     onSubmit: async (v, form) => {
       const [roomId, bed] = v.bed.split('|');
       const mp = meterReadingProblem(roomId, v.meterNow, { reset: v.meterNowReset, oldFinal: v.meterNowOldFinal });
       if (mp) return mp;
       const prevRows = prevEntryRead(form, v, 'from'); if (prevRows && prevRows.error) return prevRows.error;
+      if (!prevRows && !enrolConfirmStep(form, v, 'from', { name: a.name, where: `${t('Room')} ${roomName(roomId)}-${bed}` })) return false;
       try { if (!prevRows && !meterResetNow(roomId, v, 'meterNow', v.from)) moveReading(roomId, v.meterNow, v.from); } catch (e) { return e.message; }
       const r = admitSignup(a.id, { roomId, bed, rent: v.rent, deposit: v.deposit || 0, checkIn: v.from, ...(prevRows && prevRows[0] ? { firstRent: prevRows[0].rent } : {}), food: v.food, accessories: accOn() ? (v.acc || []) : null });
       if (prevRows) {
@@ -2281,6 +2314,7 @@ A.signupok = el => {
           toast(t('Previous entry saved: {n} old bills, {a} marked paid', { n: pr.invoices + 1, a: inr(pr.paid) }), 'ok');
         } catch (e) { toast(t('Resident saved, but the old bills could not be added: {m}', { m: e.message }), 'bad'); }
       }
+      if (!prevRows) enrolPaidApply(r.id, enrolPaidOf(form, v, 'from'));
       closeModal(); render();
       toast(t('{n} admitted', { n: r.name }), 'ok', { label: 'Open', run: () => go('residents/' + r.id) });
       if (v.login) {
@@ -2356,20 +2390,31 @@ A.invedit = el => {
 };
 /* The same breakdown everywhere a settlement is shown, in the order the money moves:
  * deposit paid, non-refundable fee kept, refundable deposit, credit, dues, notice shortfall, damages. */
-function settleRows(s, dues) {
-  const row = (l, v, cls = '') => `<dt class="${cls}">${esc(t(l))}</dt><dd class="${cls}">${v}</dd>`;
-  const rule = s.depositRule && DEPOSIT_RULE_LABEL[s.depositRule] ? ` <span class="xs muted">(${esc(t(DEPOSIT_RULE_LABEL[s.depositRule]))})</span>` : '';
-  return [
-    row('Security deposit paid', `<b>${inr(s.depositPaid)}</b>${rule}`),
+// The checkout bill, used by the form preview and both statements: one line per amount, signed, amounts never wrap.
+function settleRows(s, dues, o = {}) {
+  const row = (l, v, cls = '', sub = '') => `<div class="sb-r ${cls}"><span>${esc(t(l))}${sub}</span><b>${v}</b></div>`;
+  const rule = s.depositRule && DEPOSIT_RULE_LABEL[s.depositRule] ? ` <small>(${esc(t(DEPOSIT_RULE_LABEL[s.depositRule]))})</small>` : '';
+  const e = o.elec && s.elecShare && s.elecShare.amount > 0 ? s.elecShare : null;
+  const held = [
+    row('Security deposit paid', inr(s.depositPaid), '', rule),
     s.nonRefundable > 0 ? row('Non-refundable fee (kept)', `-${inr(s.nonRefundable)}`, 'bad-t') : '',
-    s.nonRefundable > 0 ? row('Refundable deposit', `<b>${inr(s.refundableDeposit)}</b>`) : '',
+    s.nonRefundable > 0 ? row('Refundable deposit', inr(s.refundableDeposit)) : '',
     s.credit > 0 ? row('Advance credit', `+${inr(s.credit)}`, 'ok-t') : '',
-    row('Unpaid dues', `-${inr(dues)}`),
-    s.rentAdjust && s.rentAdjust.bills && s.rentAdjust.bills.length ? row(`of which rent for days stayed (${s.rentAdjust.usedDays}/${s.rentAdjust.totalDays})`, inr(sum(s.rentAdjust.bills, b => b.amount)), 'muted') : '',
     s.rentAdjust && s.rentAdjust.cut ? row('Unused rent taken off (left early)', `+${inr(s.rentAdjust.cut.excess)}`, 'ok-t') : '',
+  ].join('');
+  const owed = [
+    dues > 0 ? row('Unpaid dues', `-${inr(dues)}`, 'bad-t') : '',
+    dues > 0 && s.rentAdjust && s.rentAdjust.bills && s.rentAdjust.bills.length ? row(`of which rent for days stayed (${s.rentAdjust.usedDays}/${s.rentAdjust.totalDays})`, inr(sum(s.rentAdjust.bills, b => b.amount)), 'sub') : '',
+    e ? row(`${t('Final Electricity Reading & Bill')}: ${num(e.prev)} → ${num(e.curr)} · ${num(e.billable)} ${t('units')} × ₹${e.rate}`, inr(e.amount), 'sub') : '',
     s.shortfallFee > 0 ? row(`Notice shortfall (${s.shortfallDays} days)`, `-${inr(s.shortfallFee)}`, 'warn-t') : '',
     s.deductions > 0 ? row('Damage / other deductions', `-${inr(s.deductions)}`, 'bad-t') : '',
   ].join('');
+  const head = l => `<div class="sb-h">${esc(t(l))}</div>`;
+  return `<div class="sb-rows">${owed ? head('Money held') : ''}${held}${owed ? head('Charges') : ''}${owed}</div>`;
+}
+// The answer under the rows: what is refunded or collected, as a big amount on its own line, and what happens next.
+function settleResult(kind, title, amt, sub, action) {
+  return `<div class="sb-res ${kind}"><div class="sb-rt"><span>${esc(title)}</span><b>${amt}</b></div>${sub ? `<div class="sb-rs">${esc(sub)}</div>` : ''}</div>${action ? `<div class="sb-act ${kind}">${esc(action)}</div>` : ''}`;
 }
 A.depstatement = el => {
   const depId = el.dataset.id;
@@ -2430,16 +2475,12 @@ A.depstatement = el => {
         }
       </div>
 
-      <dl class="kv">
-        <dt>${esc(t('Checkout Date'))}</dt><dd>${fmtDate(dep.date)}</dd>
+      <div class="sb">
+        <div class="sb-rows"><div class="sb-r"><span>${esc(t('Checkout Date'))}</span><b>${fmtDate(dep.date)}</b></div></div>
         ${settleRows({ ...s, depositPaid: dep.deposit, nonRefundable: dep.nonRefundable || s.nonRefundable || 0, refundableDeposit: round2((+dep.deposit || 0) - (dep.nonRefundable || s.nonRefundable || 0)), depositRule: dep.depositRule || s.depositRule, deductions: dep.deductions, credit: s.credit || 0 }, dep.settled)}
-        <dt style="border-top:1px solid var(--line);padding-top:4px"><b>${esc(t('Net Refund to Resident'))}</b></dt>
-        <dd style="border-top:1px solid var(--line);padding-top:4px"><b class="ok-t" style="font-size:15px">${inr(dep.refund)}</b> ${badge(dep.status || 'closed', dep.status === 'paid' ? 'ok' : 'info')}</dd>
-        ${dep.balancePayable > 0 ? `
-          <dt><b>${esc(t('Remaining Balance'))}</b></dt>
-          <dd><b class="${isZeroDue ? 'ok-t' : 'bad-t'}">${inr(dep.balancePayable)}</b> <span class="xs muted">(${esc(dep.settleBalanceAction === 'waive' ? t('Waived') : (dep.settleBalanceAction === 'pay' ? t('Paid') : t('Unpaid')))})</span></dd>
-        ` : ''}
-      </dl>
+        ${dep.refund > 0 || !(dep.balancePayable > 0) ? settleResult(dep.refund > 0 ? 'ok' : 'even', t('Net Refund to Resident'), inr(dep.refund), dep.refund > 0 ? t(dep.status === 'paid' ? 'Refund paid' : 'Refund pending') : '', '') : ''}
+        ${dep.balancePayable > 0 ? settleResult(isZeroDue ? 'even' : 'bad', t('Remaining Balance'), inr(dep.balancePayable), dep.settleBalanceAction === 'waive' ? t('Waived') : (dep.settleBalanceAction === 'pay' ? t('Paid') : t('Unpaid')), '') : ''}
+      </div>
 
       ${elecBreakdown}
       ${unpaidItems}
@@ -3412,7 +3453,7 @@ function insightsView() {
     <div class="card" style="margin-top:14px"><div class="row sb wrap" style="gap:8px;align-items:center;margin-bottom:8px">${h3('Monthly trend', 'Income and expenses are the bars, profit is the line. The month still running is shown lighter. Pick how far back to look.')}${chips('insp', [['3', 'Quarter'], ['6', 'Half year'], ['12', 'Year']], '6')}</div>${insightChart(I.months)}</div>
     <div class="grid g2" style="margin-top:14px">
       <div class="card">${h3('Where the money goes', 'Last full month, compared with the usual level.')}
-        ${I.costRows.length ? `${I.costRows.slice(0, 6).map(c => insCostRow(c, maxCost)).join('')}${I.costRows.length > 6 ? `<div class="fold-more" hidden>${I.costRows.slice(6).map(c => insCostRow(c, maxCost)).join('')}</div><button type="button" class="btn sm ghost block" data-act="foldmore" data-all="${esc(t('View all ({n})', { n: I.costRows.length }))}" data-less="${esc(t('Show less'))}">${esc(t('View all ({n})', { n: I.costRows.length }))}</button>` : ''}` : `<div class="muted">${esc(t('No expenses in the last full month.'))}</div>`}</div>
+        ${I.costRows.length ? `${I.costRows.slice(0, 6).map(c => insCostRow(c, maxCost)).join('')}${I.costRows.length > 6 ? `<div class="fold-more" hidden>${I.costRows.slice(6).map(c => insCostRow(c, maxCost)).join('')}</div><button type="button" class="btn sm ghost block" data-act="foldmore">${esc(t('View more'))}</button>` : ''}` : `<div class="muted">${esc(t('No expenses in the last full month.'))}</div>`}</div>
       <div class="card">${h3('Next 3 months (forecast)', 'A straight-line projection of your recent months. It is a guide, not a promise.')}
         <table class="tbl nw-tbl" style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">${esc(t('Month'))}</th><th style="text-align:right">${esc(t('Income'))}</th><th style="text-align:right">${esc(t('Costs'))}</th><th style="text-align:right">${esc(t('Profit'))}</th></tr></thead><tbody>${fc.map(f => `<tr><td>${esc(fmtYM(f.ym))}</td><td style="text-align:right">${inr(f.income)}</td><td style="text-align:right">${inr(f.expense)}</td><td style="text-align:right" class="${f.profit < 0 ? 'bad-t' : 'ok-t'}"><b>${inr(f.profit)}</b></td></tr>`).join('')}</tbody></table></div>
     </div>
@@ -3452,7 +3493,13 @@ document.addEventListener('input', e => { if (e.target && e.target.dataset && e.
 A.scnmode = el => { window.__scnMode = el.dataset.m; render(); };
 A.scnreset = () => { document.querySelectorAll('[data-scn]').forEach(x => { x.value = 0; }); scnApply(); };
 A.insnotes = el => { const open = el.getAttribute('aria-expanded') !== 'true'; el.setAttribute('aria-expanded', open); const b = el.parentNode.querySelector('.ins-body'); if (b) b.hidden = !open; el.closest('.ins-notes').classList.toggle('open', open); };
-A.foldmore = el => { const box = el.previousElementSibling; if (!box) return; box.hidden = !box.hidden; el.textContent = box.hidden ? el.dataset.all : el.dataset.less; };
+A.foldmore = el => {   // the rows past the first 6: each tap shows the next 10
+  const box = el.previousElementSibling; if (!box) return;
+  const rows = [...box.children];
+  if (box.hidden) { box.hidden = false; rows.forEach((x, i) => { x.hidden = i >= 10; }); }
+  else rows.filter(x => x.hidden).slice(0, 10).forEach(x => { x.hidden = false; });
+  if (!rows.some(x => x.hidden)) el.remove();
+};
 PAGES.reports = {
   title: 'Reports', mod: 'reports',
   render() {
@@ -3848,16 +3895,16 @@ A.settlementview = el => {
         <b>${esc(t('FINAL CHECKOUT SETTLEMENT STATEMENT'))}</b><br>
         <small class="mute">${esc(fmtDate(s.checkoutDate))}</small>
       </div>
-      <dl class="kv">
-        <dt>${esc(t('Resident Name'))}</dt><dd><b>${esc(s.name)}</b></dd>
-        <dt>${esc(t('Room & Bed'))}</dt><dd>${esc(s.roomNo)}-${esc(s.bed)}</dd>
-        <dt>${esc(t('Check-in Date'))}</dt><dd>${esc(fmtDate(s.checkIn))}</dd>
-        <dt>${esc(t('Checkout Date'))}</dt><dd>${esc(fmtDate(s.checkoutDate))}</dd>
+      <div class="sb">
+        <div class="sb-rows">
+          <div class="sb-r"><span>${esc(t('Resident Name'))}</span><b>${esc(s.name)}</b></div>
+          <div class="sb-r"><span>${esc(t('Room & Bed'))}</span><b>${esc(s.roomNo)}-${esc(s.bed)}</b></div>
+          <div class="sb-r"><span>${esc(t('Check-in Date'))}</span><b>${esc(fmtDate(s.checkIn))}</b></div>
+          <div class="sb-r"><span>${esc(t('Checkout Date'))}</span><b>${esc(fmtDate(s.checkoutDate))}</b></div>
+        </div>
         ${settleRows(s, s.unpaidDues)}
-        <dt style="border-top:1px solid var(--border,#e2e8f0);padding-top:6px"><b>${esc(t('Net Refund Amount'))}</b></dt>
-        <dd style="border-top:1px solid var(--border,#e2e8f0);padding-top:6px"><b class="ok-t" style="font-size:16px">${inr(s.refund)}</b></dd>
-        ${s.balancePayable > 0 ? `<dt class="bad-t"><b>${esc(t('Balance Payable by Resident'))}</b></dt><dd class="bad-t"><b>${inr(s.balancePayable)}</b></dd>` : ''}
-      </dl>
+        ${s.balancePayable > 0 ? settleResult('bad', t('Balance Payable by Resident'), inr(s.balancePayable), '', '') : settleResult(s.refund > 0 ? 'ok' : 'even', t('Net Refund Amount'), inr(s.refund), '', '')}
+      </div>
       ${s.notes ? `<div style="margin-top:10px;padding:8px;background:var(--card-subtle,#f8fafc);border-radius:4px;font-size:12px"><b>Note:</b> ${esc(s.notes)}</div>` : ''}
     </div>
   `;

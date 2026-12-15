@@ -986,8 +986,9 @@ function reversePayment(payId, reason = '') {
   }
   // 2. Revert any credit that was granted
   if (p.credit > 0 && r) {
-    Store.patch(r.id, { credit: Math.max(0, round2((r.credit || 0) - p.credit)) });
-    let short = round2(p.credit - (r.credit || 0));   // part of this advance has already gone into later bills
+    const had = r.credit || 0;   // read it first: Store.patch changes the record in place
+    Store.patch(r.id, { credit: Math.max(0, round2(had - p.credit)) });
+    let short = Math.max(0, round2(p.credit - had));   // part of this advance has already gone into later bills
     for (const inv of resInvoices(p.resId).reverse()) {
       if (!(short > 0)) break;
       const take = Math.min(short, inv.creditUsed || 0, inv.paid || 0);
@@ -1116,6 +1117,18 @@ function recordAdvance({ resId, amount, months, mode = 'cash', ref = '', date = 
   Store.patch(pay.id, { adv: { months, from: plan.yms[0], to: plan.yms[plan.yms.length - 1], discount, expected } });
   alog('advance', t('{a} advance from {n} for {m} months', { a: inr(amount), n: r.name, m: months }));
   return Store.get(pay.id);
+}
+/* The last day the rent is paid for: the end of the last rent bill that is paid, counting from the first bill with no
+ * gap before it. This month's rent paid at check-in gives "31 Dec" (the end of that cycle), more months paid ahead give
+ * a later date. Empty when the rent is paid for nothing that is still running. */
+function rentPaidTill(resId) {
+  const r = resById(resId); if (!r) return '';
+  const bills = invoices().filter(i => i.resId === resId && i.type === 'rent' && /^\d{4}-\d{2}$/.test(String(i.period || ''))).sort((a, b) => String(a.period).localeCompare(String(b.period)));
+  let last = null;
+  for (const i of bills) { if (invBal(i) > 0) break; last = i; }
+  let end = last ? (residentCycleFor(r, last.period).cycleEnd || '') : '';
+  if (r.paidTill && r.paidTill > end) end = r.paidTill;   // a lump sum entered for old months
+  return end && end >= today() ? end : '';
 }
 // Future months already fully paid for - shown on the resident's page.
 function advPaidAhead(resId) {
@@ -2191,7 +2204,9 @@ function calcSettlement({ resId, checkoutDate = today(), deductions = 0, noticeD
   const availableDepositAndCredit = round2(refundableDeposit + (r.credit || 0) + rentCredit);
   const totalLiabilities = round2(dues + deductions + shortfallFee);
 
-  if (deductions > availableDepositAndCredit) {
+  // checkout() already checked this before it wrote anything: the new rent / electricity bills it writes use up the
+  // advance credit, so the second look would find less credit and wrongly refuse the same deductions
+  if (deductions > availableDepositAndCredit && !opts.skipDeductionCheck) {
     throw new AppError('Deductions cannot exceed the remaining deposit and credit');
   }
 
@@ -2344,7 +2359,8 @@ function applyPreviousEntry(resId, rows, { type = 'monthly', paidTill = '', depo
       return inv;
     };
     const rentInv = mk(`inv-rent-${r.id}-${ym}`, 'rent', `${t('Rent')} ${fmtYM(ym)}`, row.rent);
-    const elInv = noExtras ? null : mk(`inv-el-prev-${r.id}-${ym}`, 'electricity', `${t('Electricity')} ${fmtYM(ym)}`, row.elec);
+    // electricity of the running month is billed from the meter at its end, never typed in here
+    const elInv = noExtras || ym >= ymOf(today()) ? null : mk(`inv-el-prev-${r.id}-${ym}`, 'electricity', `${t('Electricity')} ${fmtYM(ym)}`, row.elec);
     const otInv = noExtras ? null : mk(`inv-other-prev-${r.id}-${ym}`, 'other', `${t('Other charges')} ${fmtYM(ym)}`, row.other);
     if (rentInv && row.rentPaid) ids.push(rentInv.id);
     if (elInv && row.elecPaid) ids.push(elInv.id);
@@ -2365,6 +2381,37 @@ function applyPreviousEntry(resId, rows, { type = 'monthly', paidTill = '', depo
   }
   alog('previous_entry', `${r.name}: ${out.invoices} old bills added, ${inr(out.paid)} marked paid`, { resId, ...out });
   return out;
+}
+// What check-in will bill on the first day, in plain words, so the owner can see it (and mark it paid) before saving.
+// It follows exactly what checkIn() will create: a first rent bill (part of a month when they join mid-month) and the deposit.
+function firstBillLines({ checkIn = today(), rent = 0, deposit = 0 } = {}) {
+  rent = Math.max(0, +rent || 0); deposit = Math.max(0, +deposit || 0);
+  const out = { rent: null, deposit: deposit > 0 ? { amount: deposit, label: t('Security deposit') } : null, note: '' };
+  if (rent > 0 && isArrears()) out.note = t('Rent is billed at the end of the month, so none is due today.');
+  else if (rent > 0) {
+    const ym = ymOf(checkIn);
+    if ((S().rent || {}).model === 'joining_date') out.rent = { amount: rent, label: t('Rent for the first month'), sub: '' };
+    else {
+      const c = calcCheckInRent({ checkInDate: checkIn, monthlyRent: rent });
+      if (!(c.amount > 0)) out.note = t('Rent starts from next month, so none is due today.');
+      else if (c.amount !== rent) out.rent = { amount: c.amount, label: t('Rent for {a} to {b} ({n} days)', { a: fmtShort(checkIn), b: fmtShort(`${ym}-${String(daysIn(ym)).padStart(2, '0')}`), n: c.occupiedDays }), sub: t('{r} a month ÷ {d} days × {n} days', { r: inr(rent), d: c.totalDays, n: c.occupiedDays }) };
+      else out.rent = { amount: rent, label: t('Rent for {m}', { m: fmtYM(ym) }), sub: '' };
+    }
+  }
+  return out;
+}
+// Resident who pays on the day they join (the usual way with "Advance (start of month)"): the bills that check-in just made
+// (first month's rent, deposit) that the owner marked Paid are cleared by ONE payment that shows in the transaction history.
+// The bills exist before the payment, so nothing is counted twice and no advance is created.
+function receiveAtCheckIn(resId, { mode = 'cash', rent = true, deposit = true } = {}) {
+  const r = resById(resId); if (!r) throw new Error('Resident not found');
+  const want = [rent && `inv-rent-${r.id}-${ymOf(r.checkIn)}`, deposit && `inv-dep-${r.id}`].filter(Boolean);
+  const ids = want.filter(id => { const i = Store.get(id); return i && invBal(i) > 0; });
+  const amount = round2(sum(ids, id => invBal(Store.get(id))));
+  if (!(amount > 0)) return { paid: 0 };
+  recordPayment({ resId, amount, mode, date: today(), note: t('Received at check-in'), only: ids, silent: true });
+  alog('checkin_payment', `${r.name}: ${inr(amount)} received at check-in`, { resId, amount, mode });
+  return { paid: amount };
 }
 // The login link in the admission message carries the User ID and password after a "#": that part never goes to any server,
 // the login page reads it, fills the two boxes and removes it from the address bar at once. Same details as the message text.
@@ -2707,9 +2754,12 @@ function checkout(resId, date = today(), deductions = 0, note = '', opts = {}) {
   if (r.status === 'left') throw new AppError('Resident is already checked out');
   deductions = round2(Math.max(0, +deductions || 0));
 
+  // 0. Look at the whole settlement first: a refused checkout must not leave half-written bills behind
+  const reading = opts.reading != null ? opts.reading : opts.meterNow;
+  calcSettlement({ resId, checkoutDate: date, deductions, noticeDate: opts.noticeDate, reading, applyShortfall: opts.applyShortfall });
+
   // 1. Process meter reading if provided in opts
   let elecShare = null;
-  const reading = opts.reading != null ? opts.reading : opts.meterNow;
 
   if (reading !== undefined && reading !== null && reading !== '' && !isNaN(reading) && orgEnabled('electricity') && r.roomId) {
     const last = lastMeter(r.roomId);
@@ -2763,7 +2813,8 @@ function checkout(resId, date = today(), deductions = 0, note = '', opts = {}) {
     elecShare,
     reading,
     rentAdjustApplied,
-    applyShortfall: opts.applyShortfall
+    applyShortfall: opts.applyShortfall,
+    skipDeductionCheck: true
   });
 
   // Deductions and notice shortfall are prioritized from deposit; remaining deposit settles open invoices
@@ -2822,6 +2873,12 @@ function checkout(resId, date = today(), deductions = 0, note = '', opts = {}) {
     accPatch = { accessories: { ...r.accessories, returned: opts.accReturned.slice(), missing, returnedOn: date } };
   }
   Store.patch(resId, { status: 'left', left: date, credit: 0, exitNote: note, ...accPatch });
+  // "Leave with dues": the damage charge and the notice fee are not bills, so without this the account would show less
+  // owed than the statement says. Written after credit is zeroed so it cannot use credit that was already counted.
+  if (stmt.balancePayable > 0 && opts.settleBalance === 'debt') {
+    const stillOpen = round2(sum(openInv(resId).filter(i => i.type !== 'deposit'), invBal)), extra = round2(stmt.balancePayable - stillOpen);
+    if (extra > 0) addInvoice({ resId, roomId: r.roomId, type: 'other', period: ymOf(date), title: t('Checkout charges (damage / notice fee)'), amount: extra, date, due: date, noLate: true });
+  }
   setBed(r.roomId, r.bed, { status: 'vac', resId: null });
   if (typeof reconcileBeds === 'function') reconcileBeds();
   const dep = Store.put('dep', {
@@ -4163,12 +4220,18 @@ function perPersonNeed(date, mealK) {
   return out;
 }
 // Expected usage per item between two dates (exclusive end), using actual headcount per day/meal.
+let _useMemo = { stamp: null, map: new Map() };
 function expectedUse(from, to) {
+  // learnFactor asks for the same range once per item; the answer is the same for every item (read-only for callers)
+  const stamp = kitchenStamp();
+  if (!sameStamp(_useMemo.stamp, stamp)) _useMemo = { stamp, map: new Map() };
+  const key = from + '|' + to; if (_useMemo.map.has(key)) return _useMemo.map.get(key);
   const use = {};
   for (let d = from; d < to; d = addDays(d, 1)) for (const m of meals()) {
     const hc = headcount(d, m.k), n = hc.served != null ? hc.served : hc.eat, need = perPersonNeed(d, m.k);
     for (const k in need) use[k] = (use[k] || 0) + need[k] * n;
   }
+  _useMemo.map.set(key, use);
   return use;
 }
 // Learning: compare what the recipe predicted with what was really used between two purchases
@@ -4202,10 +4265,23 @@ function cookPlan(date, mealK) {
   return { hc, dishes: dishesFor(date, mealK), list };
 }
 // Average daily need for the next 7 days of menu → days of stock left.
+// The next 7 days of menu for ALL items in one pass. It used to be redone for every item (items x 7 days x meals), which
+// made the Stock page the slowest screen. Kept only while nothing it reads has changed: any saved document
+// (Store.ver), a new day, another hostel, or saved settings (S() is a new object then).
+// What the kitchen numbers are worked out from: saved documents, the day, the hostel and its saved settings.
+const kitchenStamp = () => ({ ver: Store.ver, day: today(), hid: Store.ctx && Store.ctx.hostelId, hs: (Store.hostel() || {}).settings, os: (Store.org() || {}).settings });
+const sameStamp = (a, b) => !!a && a.ver === b.ver && a.day === b.day && a.hid === b.hid && a.hs === b.hs && a.os === b.os;
+let _weekNeed = null;
+function weekNeed() {
+  const stamp = kitchenStamp();
+  if (_weekNeed && sameStamp(_weekNeed.stamp, stamp)) return _weekNeed.tot;
+  const tot = {}, n = activeRes().filter(r => r.food !== false).length;
+  for (let i = 0; i < 7; i++) { const d = addDays(stamp.day, i); for (const m of meals()) { const need = perPersonNeed(d, m.k); for (const k in need) tot[k] = (tot[k] || 0) + need[k] * n; } }
+  _weekNeed = { stamp, tot };
+  return tot;
+}
 function dailyNeed(itemId) {
-  let tot = 0; const n = activeRes().filter(r => r.food !== false).length;
-  for (let i = 0; i < 7; i++) { const d = addDays(today(), i); for (const m of meals()) tot += (perPersonNeed(d, m.k)[itemId] || 0) * n; }
-  return round2((tot / 7) * factor(itemId));
+  return round2(((weekNeed()[itemId] || 0) / 7) * factor(itemId));
 }
 /* ===================================================================== stock ledger
  * Stock is not a number somebody overwrites: it is the opening balance plus every movement, added up.

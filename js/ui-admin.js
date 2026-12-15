@@ -432,7 +432,7 @@ function hostelResidentsCard(h) {
   const room = r => { const m = (Store.rooms || []).find(x => x.id === r.roomId); return r.roomNo || (m ? m.no : '') || ''; };
   return `<div class="tool">${searchBox('ahr', 'Search name, mobile, user ID')}${chips('ahr', [['active', 'Living'], ['left', 'Left'], ['all', 'All']], 'active')}<span class="sp"></span>${btn('', 'admresrefresh', `data-h="${h.id}" aria-label="${esc(t('Refresh'))}"`, 'sm', 'sync')}</div>
     ${group('', rows.slice(0, ui.lim.ahr || 60).map(r => li({ lead: avatar(r.name || '?'), t: r.name || '?', d: [room(r) ? `${t('Room')} ${room(r)}${r.bed ? '-' + r.bed : ''}` : '', r.phone || '', r.username ? '@' + r.username : t('No login yet'), r.status === 'left' ? t('Left') : r.status === 'notice' ? t('On notice') : ''].filter(Boolean).join(' · '), act: 'admres', attrs: `data-h="${h.id}" data-id="${esc(r.id)}"` })).join('') || `<div class="li noic"><span class="body muted">${esc(t('No residents'))}</span></div>`)}
-    ${rows.length > (ui.lim.ahr || 60) ? `<div style="text-align:center;margin-top:12px">${btn('Show more', 'more', 'data-key="ahr" data-per="60"', 'sm')}</div>` : ''}`;
+    ${rows.length > (ui.lim.ahr || 60) ? `<div style="text-align:center;margin-top:12px">${btn('View more', 'more', 'data-key="ahr" data-per="60" data-step="10"', 'sm')}</div>` : ''}`;
 }
 A.admresrefresh = el => { delete adm.hres[el.dataset.h]; render(); };
 const admRes = (hid, id) => ((adm.hres[hid] || {}).rows || []).find(x => x.id === id);
@@ -894,7 +894,7 @@ PAGES['admin-pv'] = {
       <div class="mini-kpis"><div class="bad"><b>${n('none')}</b><span>${esc(t('Pending'))}</span></div><div><b>${n('submitted')}</b><span>${esc(t('Submitted'))}</span></div><div><b>${n('verified')}</b><span>${esc(t('Completed'))}</span></div><div><b>${n('rejected')}</b><span>${esc(t('Rejected'))}</span></div></div>
       <div class="tool">${hs.length > 1 ? `<select class="hsel" data-flt="pvh" aria-label="${esc(t('Hostel'))}"><option value="">${esc(t('All hostels'))}</option>${hs.map(h => `<option value="${h.id}" ${h.id === hsel ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select>` : ''}${searchBox('pva', 'Search name, mobile, Aadhaar, hostel')}<span class="sp"></span>${btn('', 'pvareload', `aria-label="${esc(t('Refresh'))}"`, 'sm', 'sync')}</div>
       <div class="chips">${tabs.map(chip).join('')}</div>
-      ${list.length ? `<div class="group">${list.slice(0, ui.lim.pva || 60).map(row).join('')}</div>${list.length > (ui.lim.pva || 60) ? `<div style="text-align:center;margin-top:12px">${btn('Show more', 'more', 'data-key="pva" data-per="60"', 'sm')}</div>` : ''}`
+      ${list.length ? `<div class="group">${list.slice(0, ui.lim.pva || 60).map(row).join('')}</div>${list.length > (ui.lim.pva || 60) ? `<div style="text-align:center;margin-top:12px">${btn('View more', 'more', 'data-key="pva" data-per="60" data-step="10"', 'sm')}</div>` : ''}`
         : `<div class="card">${empty(f === 'none' ? 'Verification queue clear' : 'Nothing here', f === 'none' ? 'No residents currently pending verification.' : 'No tenants in this list.')}</div>`}`;
   },
 };
@@ -1016,7 +1016,7 @@ PAGES['admin-users'] = {
       ${org ? `<div class="tool">${searchBox('au', 'Search name, user ID, mobile')}${chips('aur', [['owner', t('Owners') + ' ' + cnt('owner')], ['staff', t('Staff') + ' ' + cnt('staff')], ['res', t('Residents') + ' ' + cnt('res')]], 'owner')}</div>` : ''}
       ${!org ? `<div class="card">${empty('Pick a client first', 'Then pick Owners, Staff or Residents. Only the people of that client are shown, never everyone in one long list.')}</div>`
         : `${group('', rows.slice(0, ui.lim.au || 80).map(({ p, m }) => li({ lead: avatar(p.full_name), t: `${p.full_name} · @${p.username}`, d: [t(ROLES[m.role] ? ROLES[m.role].l : m.role), m.hostel_id ? (hostels.find(h => h.id === m.hostel_id) || {}).name : t('every hostel'), p.phone || '', p.active === false ? t('Disabled') : ''].filter(Boolean).join(' · '), act: 'admuser', attrs: `data-id="${p.id}"` })).join(''))}
-        ${rows.length > (ui.lim.au || 80) ? `<div style="text-align:center;margin-top:12px">${btn('Show more', 'more', 'data-key="au" data-per="80"', 'sm')}</div>` : ''}
+        ${rows.length > (ui.lim.au || 80) ? `<div style="text-align:center;margin-top:12px">${btn('View more', 'more', 'data-key="au" data-per="80" data-step="10"', 'sm')}</div>` : ''}
         ${role === 'res' && !adm.res.done ? `<div style="text-align:center;margin-top:12px">${adm.res.loading ? '<div class="spin"></div>' : btn('Load more resident logins', 'admresmore', '', 'sm')}</div>` : ''}`}`;
   },
 };

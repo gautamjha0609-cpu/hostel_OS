@@ -290,7 +290,7 @@ function dlList() {
   const e = ui.dlib || (ui.dlib = { q: '', cat: 'All', n: 40 }), q = e.q.trim().toLowerCase(), have = new Set(dishes().map(x => String(x.name).trim().toLowerCase()));
   const all = DISH_LIB.filter(d => (e.cat === 'All' || d.cat === e.cat) && (!q || d.name.toLowerCase().includes(q)));
   const show = all.slice(0, e.n);
-  return `<div class="xs muted" style="margin:0 2px 6px">${esc(t('{n} dishes', { n: all.length }))}</div><div class="group">${show.map(d => li({ icon: 'utensils', ic: have.has(d.name.toLowerCase()) ? 'ok' : 'warn', t: d.name, d: `${d.cat} · ${d.ings.slice(0, 4).map(g => g[0]).join(', ')}${d.ings.length > 4 ? '…' : ''}`, end: have.has(d.name.toLowerCase()) ? badge('Added', 'ok') : '', act: have.has(d.name.toLowerCase()) ? '' : 'dlpick', attrs: `data-name="${esc(d.name)}"`, chev: false })).join('') || `<div class="li noic"><span class="body muted">${esc(t('No dish found'))}</span></div>`}</div>${all.length > e.n ? `<button class="btn sm ghost block" data-act="dlmore">${esc(t('Show more'))}</button>` : ''}`;
+  return `<div class="xs muted" style="margin:0 2px 6px">${esc(t('{n} dishes', { n: all.length }))}</div><div class="group">${show.map(d => li({ icon: 'utensils', ic: have.has(d.name.toLowerCase()) ? 'ok' : 'warn', t: d.name, d: `${d.cat} · ${d.ings.slice(0, 4).map(g => g[0]).join(', ')}${d.ings.length > 4 ? '…' : ''}`, end: have.has(d.name.toLowerCase()) ? badge('Added', 'ok') : '', act: have.has(d.name.toLowerCase()) ? '' : 'dlpick', attrs: `data-name="${esc(d.name)}"`, chev: false })).join('') || `<div class="li noic"><span class="body muted">${esc(t('No dish found'))}</span></div>`}</div>${all.length > e.n ? `<button class="btn sm ghost block" data-act="dlmore">${esc(t('View more'))}</button>` : ''}`;
 }
 function dlRefresh() { const el = document.getElementById('dlList'); if (el) el.innerHTML = dlList(); }
 A.dishlib = () => {
@@ -301,7 +301,7 @@ A.dishlib = () => {
     foot: `<button class="btn block" data-act="close">${esc(t('Close'))}</button>` });
 };
 A.dlcat = el => { ui.dlib.cat = el.dataset.c; ui.dlib.n = 40; $$('#dlCats .chip').forEach(b => b.classList.toggle('on', b.dataset.c === el.dataset.c)); dlRefresh(); };
-A.dlmore = () => { ui.dlib.n += 40; dlRefresh(); };
+A.dlmore = () => { ui.dlib.n += 10; dlRefresh(); };
 A.dlpick = el => { closeModal(true); dishForm(null, el.dataset.name); };
 let _dlT = null;
 document.addEventListener('input', ev => { if (ev.target && ev.target.id === 'dlq' && ui.dlib) { const val = ev.target.value; clearTimeout(_dlT); _dlT = setTimeout(() => { ui.dlib.q = val; ui.dlib.n = 40; dlRefresh(); }, 150); } });

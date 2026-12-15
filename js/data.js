@@ -274,8 +274,33 @@ const Cloud = {
     return this.rest('docs', { method: 'POST', body: [r], headers: { Prefer: 'return=minimal' } });
   },
 
+  /* A new payment is shared out by the database over the open bills it finds there. When the bills were made in the same
+   * breath as the payment (a check-in's "Previous entry", an advance for coming months) they are not saved yet, or are
+   * saved as already paid, so the database finds nothing open and keeps the whole amount as advance credit: the money
+   * would count twice. So before the payment is sent, the bills it pays are saved as they were just before it (unpaid
+   * by this amount), and the payment names those bills; afterwards the saved bills end up exactly as on screen. */
+  async beforePayments(rows) {
+    const owed = new Map();
+    for (const r of rows) if (r._new && r.kind === 'pay' && !r.deleted && r.data) for (const a of (r.data.alloc || [])) if (a && a.inv && +a.amt > 0) owed.set(a.inv, round2((owed.get(a.inv) || 0) + +a.amt));
+    const pre = [];
+    for (const [id, amt] of owed) {
+      const inv = Store.get(id);
+      if (!inv || inv.kind !== 'inv' || inv._del) continue;
+      const { _new, ...row } = Store.toRow({ ...inv, paid: Math.max(0, round2((inv.paid || 0) - amt)) });
+      pre.push(row);
+    }
+    if (pre.length) await this.rest('docs?on_conflict=hostel_id,id', { method: 'POST', body: pre, headers: { Prefer: 'resolution=merge-duplicates,return=minimal' } });
+    return [...owed.keys()];
+  },
+  // the bills end up as on screen, also when the payment had been saved on an earlier try (a replay changes nothing)
+  async afterPayments(ids) {
+    const rows = ids.map(id => Store.get(id)).filter(d => d && d.kind === 'inv' && !d._del).map(d => { const { _new, ...row } = Store.toRow(d); return row; });
+    if (rows.length) await this.rest('docs?on_conflict=hostel_id,id', { method: 'POST', body: rows, headers: { Prefer: 'resolution=merge-duplicates,return=minimal' } });
+  },
+
   async push(rows) {
     if (!rows.length) return;
+    const paidBills = await this.beforePayments(rows);
     const standard = [];
     for (const row of rows) {
       const { _new, ...r } = row;   // _new is a client-side marker, never a database column
@@ -307,7 +332,9 @@ const Cloud = {
           p_ref: (r.data && r.data.ref) || '',
           p_date: r.day || (r.data && r.data.date),
           p_note: (r.data && r.data.note) || '',
-          p_claim_id: (r.data && r.data.claimId) || null
+          p_claim_id: (r.data && r.data.claimId) || null,
+          // the bills this payment was shared over on screen; the database pays these first
+          p_target_inv_ids: ((r.data && r.data.alloc) || []).map(a => a && a.inv).filter(Boolean).length ? r.data.alloc.map(a => a.inv).filter(Boolean) : null
         }).catch(err => {
           if (err.message && err.message.includes('Idempotency conflict')) {
             throw new AppError(err.message, { status: 409, code: '40900' });
@@ -341,6 +368,7 @@ const Cloud = {
     if (standard.length) {
       await this.rest('docs?on_conflict=hostel_id,id', { method: 'POST', body: standard, headers: { Prefer: 'resolution=merge-duplicates,return=minimal' } });
     }
+    if (paidBills.length) await this.afterPayments(paidBills);
   },
   saveHostel(id, patch) { return this.rest(`hostels?id=eq.${id}`, { method: 'PATCH', body: patch, headers: { Prefer: 'return=minimal' } }); },
   // Merged inside one statement in Postgres so simultaneous edits cannot overwrite each other.

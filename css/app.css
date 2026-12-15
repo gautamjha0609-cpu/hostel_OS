@@ -280,6 +280,9 @@ button.kpi:active{opacity:.75}
 .hero .big{font-size:36px}
 .hero .muted{color:rgba(255,255,255,.8)}
 .hero .btn{background:rgba(255,255,255,.22);color:#fff}
+.hero .hchips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.hero .hchip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:13px;font-weight:700;line-height:1.2;color:#fff;background:rgba(255,255,255,.24);border:1px solid rgba(255,255,255,.35)}
+.hero .hchip.warn{background:#fff;color:#c1121f;border-color:#fff}
 .hero .btn.primary{background:#fff;color:#0a64d6}
 .qr{background:#fff;border-radius:16px;padding:12px;width:max-content;margin:auto}
 .qr img,.qr svg{display:block;width:210px;height:210px;image-rendering:pixelated}
@@ -712,7 +715,7 @@ input[type=number]{-moz-appearance:textfield;appearance:textfield}
 .nw-tbl td,.nw-tbl th{white-space:nowrap}
 
 /* long lists */
-.group:not(.unfolded) .fold-hide{display:none}
+.fold-hide{display:none}
 .fold-btn{margin:8px 0 4px}
 /* insights */
 .lg{display:inline-block;width:10px;height:10px;border-radius:3px;vertical-align:middle}.lg.ln{width:16px;height:4px;border-radius:2px}
@@ -2480,3 +2483,47 @@ body.gd-on #page{padding-bottom:110px}
 .onbok{width:64px;height:64px;margin:12px auto;border-radius:50%;display:grid;place-items:center;background:rgba(48,209,88,.16);color:#1a8f3c}
 .onbok svg{width:34px;height:34px}
 .onbthanks{font-size:17px;font-weight:700;line-height:1.45}
+
+/* Checkout bill (form preview and both statements): one signed line per amount, the answer big on its own line */
+.sb{display:flex;flex-direction:column;gap:10px;margin:4px 0 6px}
+.sb-rows{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.sb-r{display:flex;justify-content:space-between;align-items:baseline;gap:14px;padding:11px 14px;font-size:14.5px;border-top:1px solid var(--line)}
+.sb-r:first-child{border-top:0}
+.sb-r>span{color:var(--muted);min-width:0;overflow-wrap:anywhere}
+.sb-r>span small{font-size:12px}
+.sb-r>b{font-weight:700;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.sb-r.ok-t>b{color:var(--ok)}.sb-r.bad-t>b{color:var(--bad)}.sb-r.warn-t>b{color:var(--warn)}
+.sb-r.sub{padding-top:0;border-top:0;font-size:12.5px}.sb-r.sub>b{font-weight:600;color:var(--muted)}
+.sb-res{border-radius:14px;padding:14px 16px;border:1px solid var(--line);background:var(--surface)}
+.sb-res.ok{background:var(--ok-bg);border-color:transparent}.sb-res.bad{background:var(--bad-bg);border-color:transparent}.sb-res.even{background:var(--info-bg);border-color:transparent}
+.sb-rt{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.sb-rt>span{font-size:15px;font-weight:700}
+.sb-rt>b{font-size:26px;font-weight:800;line-height:1.1;white-space:nowrap;margin-left:auto;font-variant-numeric:tabular-nums}
+.sb-res.ok .sb-rt{color:var(--ok)}.sb-res.bad .sb-rt{color:var(--bad)}.sb-res.even .sb-rt{color:var(--info)}
+.sb-rs{margin-top:6px;font-size:13px;color:var(--muted)}
+.sb-act{font-size:13.5px;line-height:1.45;padding:0 4px;color:var(--text)}
+.sb-act.bad{font-weight:600}
+.sb-note{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:11px 14px;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.sb-nt{display:flex;justify-content:space-between;gap:12px;color:var(--text);font-size:14px;margin-bottom:3px}
+.sb-h{padding:9px 14px 5px;font-size:11.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:var(--bg);border-top:1px solid var(--line)}
+.sb-h:first-child{border-top:0}
+.sb-r.sub>span{padding-left:10px}
+
+/* Bill for joining (check-in / admit forms) and its confirm summary */
+.fb{border:1px solid var(--line);border-radius:14px;background:var(--card,#fff);padding:2px 14px;margin:10px 0}
+.fb-h{font:700 11.5px/1 inherit;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:12px 0 8px}
+.fb-r{display:flex;align-items:center;gap:10px;padding:11px 0;border-top:1px solid var(--line)}
+.fb-l{flex:1;min-width:0}.fb-l b{display:block;font-weight:600;font-size:14px;line-height:1.3}.fb-l small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.fb-a{font-weight:700;white-space:nowrap}
+.fb-tg{min-width:88px;flex:none}
+.fb-t{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:2px solid var(--line);font-size:15px}
+.encf-who{display:flex;flex-direction:column;gap:2px;padding:4px 0 6px}.encf-who b{font-size:17px}.encf-who small{color:var(--muted);font-size:12.5px}
+.fb-sum{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 10px}
+.fb-sum>div{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:12px;background:var(--line)}
+.fb-sum>div span{font-size:12px;color:var(--muted)}.fb-sum>div b{font-size:19px;white-space:nowrap}
+.fb-sum .ok-t{background:var(--ok-bg);color:var(--ok)}.fb-sum .ok-t span{color:inherit}
+.fb-sum .bad-t{background:var(--bad-bg);color:var(--bad)}.fb-sum .bad-t span{color:inherit}
+.encf-m{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 12px}.encf-m>span{font-size:13px;color:var(--muted);margin-right:4px}
+.encf-act{display:flex;gap:10px;justify-content:flex-end;margin-top:8px}.encf-act .btn{flex:1}
+.fb-tg{display:flex;align-items:center;gap:7px;height:34px;padding:3px 10px 3px 4px;border:0;border-radius:99px;cursor:pointer;font:600 12.5px/1 inherit}
+

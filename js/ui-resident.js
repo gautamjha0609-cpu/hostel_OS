@@ -37,7 +37,8 @@ PAGES['r-home'] = {
     const task = hkTasks().filter(x => x.roomId === r.roomId && x.date >= today()).sort(by('date'))[0];
     const agr = typeof getActiveAgreement === 'function' ? getActiveAgreement(r.id) : null;
     const tab = curTab('rht', 'bills');
-    const paidTill = r.paidTill && r.paidTill >= today() ? `<div class="note ok">${ico('check', 'sm')} ${esc(t('Your rent is paid till {d}', { d: fmtDate(r.paidTill) }))}</div>` : '';
+    const paidUpTo = typeof rentPaidTill === 'function' ? rentPaidTill(r.id) : '';
+    const paidTill = paidUpTo ? `<div class="note ok">${ico('check', 'sm')} ${esc(t('Your rent is paid till {d}', { d: fmtDate(paidUpTo) }))}</div>` : '';
     const advance = r.credit > 0 ? `<div class="note ok">${ico('check', 'sm')} ${esc(t('Advance {a}: it comes off your next bill', { a: inr(r.credit) }))}</div>` : '';
     const payRow = `${advance}${pending.length ? `<div class="note">${ico('clock', 'sm')} ${esc(t('{a} payment waiting for owner to verify', { a: inr(sum(pending, c => c.amount)) }))}</div>` : ''}${toPay ? `<div class="rh-pay"><button class="btn primary" data-act="rcfpay">${ico('rupee', 'sm')} <span>${esc(t('Pay with UPI'))}</span></button><button class="btn" data-act="rqr">${ico('qr', 'sm')} <span>QR</span></button><button class="btn" data-act="rclaim">${ico('check', 'sm')} <span>${esc(t('I have paid'))}</span></button></div>` : ''}`;
     const openCmp = Store.all('cmp').filter(c => c.resId === r.id && c.status !== 'resolved').length;
