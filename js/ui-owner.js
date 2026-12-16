@@ -2826,6 +2826,7 @@ A.payreverse = el => {
   const p = Store.get(el.dataset.id); if (!p) return;
   formModal({
     title: `${t('Reverse payment')} · ${inr(p.amount)}`,
+    note: t('This only undoes a wrong entry; no money is given back. Rent of coming months added by it is removed.'),
     danger: true, submit: 'Reverse payment',
     fields: [
       { name: 'reason', label: 'Reason for reversal (mandatory)', required: true, placeholder: t('Bounced cheque, duplicate entry, resident dispute...') }
@@ -2920,7 +2921,7 @@ PAGES.electricity = {
       })() : ''}
       ${review.length ? `<div class="group-t">${esc(t('Waiting for your approval'))} · ${review.length}</div><div class="group">${review.map(rowOf).join('')}</div>` : ''}
       <div class="group-t">${esc(t('Readings'))} · ${esc(fmtYM(ym))}</div>
-      ${real.filter(m => m.status !== 'review').length || all.some(m => m.opening) ? `<div class="group">${all.filter(m => m.status !== 'review').sort((a, b) => (b.date > a.date ? 1 : -1)).map(rowOf).join('')}</div>` : `<div class="card">${empty('No readings yet', 'Enter meter readings once a month — bills are created automatically.', btn('Enter readings', 'readings', '', 'primary', 'bolt'))}</div>`}
+      ${real.filter(m => m.status !== 'review').length || all.some(m => m.opening) ? `<div class="group">${all.filter(m => m.status !== 'review').sort(by('date', -1)).map(rowOf).join('')}</div>` : `<div class="card">${empty('No readings yet', 'Enter meter readings once a month — bills are created automatically.', btn('Enter readings', 'readings', '', 'primary', 'bolt'))}</div>`}
       ${about(t('Free units are deducted before charging per unit, and the bill is split by the days each person stayed. Tap a reading to see the split.'))}`;
   },
 };
@@ -3514,6 +3515,7 @@ A.foldmore = el => {   // the rows past the first 6: each tap shows the next 10
   const rows = [...box.children];
   if (box.hidden) { box.hidden = false; rows.forEach((x, i) => { x.hidden = i >= 10; }); }
   else rows.filter(x => x.hidden).slice(0, 10).forEach(x => { x.hidden = false; });
+  if (el.dataset.fk) ui.fold[el.dataset.fk] = rows.filter(x => !x.hidden).length;   // stays open when the screen is redrawn
   if (!rows.some(x => x.hidden)) el.remove();
 };
 PAGES.reports = {
@@ -3619,7 +3621,7 @@ const NT_TPL = [
 PAGES.notices = {
   title: 'Notices', mod: 'notices',
   render() {
-    const all = Store.all('notice').slice().sort((a, b) => (b.pinned - a.pinned) || (b.date > a.date ? 1 : -1)), wk = addDays(today(), -6);
+    const all = Store.all('notice').slice().sort((a, b) => (b.pinned - a.pinned) || by('date', -1)(a, b)), wk = addDays(today(), -6);
     const pins = all.filter(n => n.pinned), thisWk = all.filter(n => n.date >= wk), fl = curFlt('ntf', 'all');
     const list = all.filter(n => fl === 'all' || (fl === 'pinned' ? n.pinned : fl === 'week' ? n.date >= wk : n.date < wk));
     const tpl = `<div class="nt-tpl"><b>${esc(t('Quick post'))}</b><div class="nt-tpl-r">${NT_TPL.map((x, i) => `<button type="button" class="nt-chip" data-act="addnotice" data-tpl="${i}">${ico(x[2], 'xs')}<span>${esc(t(x[0]))}</span></button>`).join('')}</div></div>`;

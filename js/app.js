@@ -1,7 +1,7 @@
 'use strict';
 /* Sarvlekh shell: login, profile switching, navigation, routing and global events. */
 
-const ui = { page: 'home', arg: '', tab: {}, q: {}, flt: {}, lim: {}, waq: null };
+const ui = { page: 'home', arg: '', tab: {}, q: {}, flt: {}, lim: {}, fold: {}, top: '', waq: null };
 const PAGES = {};   // k → { title, render(arg), mods? }
 const A = {};       // data-act handlers: A[name](el, event)
 
@@ -225,6 +225,8 @@ function route() {
   const ok = allowed && !noHostelPage;
   ui.page = ok ? page : homeFor(); ui.arg = ok ? decodeURIComponent(arg) : '';
   if (!ok && page && page !== ui.page) { history.replaceState(null, '', '/' + ui.page); }
+  // "View more" stays as far open as you left it while you look at a detail and come back; moving to another screen resets it.
+  if (!ui.arg) { if (ui.top && ui.top !== ui.page) { ui.fold = {}; ui.lim = {}; } ui.top = ui.page; }
   document.body.classList.remove('drawer');
   closeModal(true);   // a pop-up from the screen you left must not hang over the new one
   const back = navBack, want = scrollMem[location.pathname] || 0; navBack = false;
@@ -1075,14 +1077,23 @@ function hasContentBelow(el) {
 function foldLongLists(root) {
   if (!root || FOLD_SKIP_PAGES.includes(ui.page)) return;
   root.querySelectorAll('.tbl-wrap').forEach(w => { if (!w.closest('#modalRoot') && w.querySelectorAll('tbody tr').length > 8 && hasContentBelow(w)) w.classList.add('inscroll'); });
-  root.querySelectorAll('.group, .fold-list').forEach(g => {
+  const tabs = [...root.querySelectorAll('.seg .on')].map(x => x.textContent).join();   // only the tab shown on this screen
+  const foldKey = i => `${ui.page}|${ui.arg}|${tabs}|${i}`;
+  root.querySelectorAll('.fold-more').forEach((box, i) => {
+    const b = box.nextElementSibling, k = foldKey('m' + i), n = ui.fold[k]; if (!b) return;
+    b.dataset.fk = k; if (!n) return;
+    box.hidden = false; [...box.children].forEach((x, j) => { x.hidden = j >= n; });
+    if (n >= box.children.length) b.remove();
+  });
+  root.querySelectorAll('.group, .fold-list').forEach((g, gi) => {
     if (g.closest('#modalRoot') || g.dataset.nofold != null || g.classList.contains('nofold') || g.nextElementSibling && g.nextElementSibling.classList.contains('fold-btn')) return;
     const rows = [...g.children].filter(x => x.classList.contains('li') || x.classList.contains('apv') || x.classList.contains('stk') || x.classList.contains('prc') || x.classList.contains('prow') || x.classList.contains('swp-wrap') || (g.classList.contains('stack') && x.classList.contains('card')));
-    if (rows.length <= FOLD_AT) return;
+    const k = foldKey(gi), shown = FOLD_AT + (ui.fold[k] || 0);
+    if (rows.length <= shown) return;
     // One rule everywhere: a long list shows its first rows and a View more button. No scrolling inside a panel.
-    rows.slice(FOLD_AT).forEach(x => x.classList.add('fold-hide'));
+    rows.slice(shown).forEach(x => x.classList.add('fold-hide'));
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'btn sm ghost block fold-btn'; b.dataset.act = 'foldgrp';
+    b.type = 'button'; b.className = 'btn sm ghost block fold-btn'; b.dataset.act = 'foldgrp'; b.dataset.fk = k;
     b.textContent = t('View more');
     g.after(b);
   });
@@ -1091,6 +1102,7 @@ A.foldgrp = el => {
   const g = el.previousElementSibling; if (!g) return;
   const hidden = [...g.children].filter(x => x.classList.contains('fold-hide'));
   hidden.slice(0, 10).forEach(x => x.classList.remove('fold-hide'));
+  if (el.dataset.fk) ui.fold[el.dataset.fk] = (ui.fold[el.dataset.fk] || 0) + 10;
   if (hidden.length <= 10) el.remove();
 };
 

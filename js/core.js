@@ -22,7 +22,10 @@ const num = n => (Math.round((n || 0) * 100) / 100).toLocaleString('en-IN');
 const round2 = n => Math.round((n || 0) * 100) / 100;
 const uid = (p = '') => p + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 7);
 const sum = (a, f) => a.reduce((t, x) => t + (f ? f(x) : x), 0) || 0;
-const by = (k, dir = 1) => (a, b) => (a[k] > b[k] ? dir : a[k] < b[k] ? -dir : 0);
+// Lists by date or time: entries of the same day follow the time they were made, so with dir -1 the latest is on top.
+const madeAt = x => String((x && (x.ts || x.createdAt || x.inAt || x._u)) || '');
+const sameTime = (a, b) => madeAt(a).localeCompare(madeAt(b)) || String((a && a.no) || '').localeCompare(String((b && b.no) || ''), undefined, { numeric: true });
+const by = (k, dir = 1) => (a, b) => (a[k] > b[k] ? dir : a[k] < b[k] ? -dir : k === 'date' || k === 'ts' || k === 'createdAt' ? sameTime(a, b) * dir : 0);
 const groupBy = (a, f) => a.reduce((m, x) => { const k = f(x); (m[k] = m[k] || []).push(x); return m; }, {});
 const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
 const hue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };

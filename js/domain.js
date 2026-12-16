@@ -976,6 +976,9 @@ function reversePayment(payId, reason = '') {
   if (p.reversed) throw new AppError('Payment is already reversed');
   if (!reason || !String(reason).trim()) throw new AppError('A reason for reversal is required');
   const r = resById(p.resId);
+  // A reversal is an undo of a wrong entry, not money given back. Note which bills this entry had touched.
+  const touched = new Set((p.alloc || []).map(a => a.inv));
+  resInvoices(p.resId).filter(i => i.discountBy === p.id).forEach(i => touched.add(i.id));
   // 1. Revert allocations from invoices
   for (const a of (p.alloc || [])) {
     const inv = Store.get(a.inv);
@@ -994,9 +997,24 @@ function reversePayment(payId, reason = '') {
       const take = Math.min(short, inv.creditUsed || 0, inv.paid || 0);
       if (!(take > 0)) continue;
       Store.put('inv', { ...inv, paid: round2(inv.paid - take), creditUsed: round2(inv.creditUsed - take) });
+      touched.add(inv.id);
       short = round2(short - take);
     }
   }
+  // 2b. Undo what the entry itself billed. Only an advance (or old-months lump) makes a month's rent bill before its date,
+  // so such a bill goes when it holds no money any more: the normal monthly billing raises it on its day, and no coming
+  // month shows as due. The advance discount goes too. (Read from the bills: the server keeps no "advance" mark on a payment.)
+  const early = i => !!i && i.type === 'rent' && i.id === advRentId(p.resId, i.period) && String(i.date) > today();
+  const billedAhead = [...touched].some(id => early(Store.get(id)));
+  if (billedAhead) resInvoices(p.resId).filter(i => early(i) && (!i.discountBy || i.discountBy === p.id)).forEach(i => touched.add(i.id));
+  for (const id of touched) {
+    const inv = Store.get(id);
+    if (!inv || inv.type !== 'rent') continue;
+    if (inv.discount > 0 && (inv.discountBy ? inv.discountBy === p.id : !!p.adv || (p.alloc || []).length > 1)) Store.patch(id, { waived: Math.max(0, round2((inv.waived || 0) - inv.discount)), discount: 0, discountBy: '' });
+    if (early(Store.get(id)) && !(Store.get(id).paid > 0)) Store.remove(id);
+  }
+  // a lump sum entered for old months also set "rent paid till" on the resident
+  if (r && r.paidTill && !p.adv && String(p.note || '').includes(t('Previous entry')) && (p.alloc || []).some(a => String(a.inv).startsWith(`inv-rent-${r.id}-`))) Store.patch(r.id, { paidTill: '', paidTillAmount: 0 });
   // the UTR behind it is free again, so the resident who really paid it can send it
   if (p.claimId && Store.get(p.claimId)) Store.patch(p.claimId, { status: 'rejected', reason: `${t('Payment reversed')}: ${String(reason).trim()}` });
   // 3. Mark payment as reversed
@@ -1114,6 +1132,8 @@ function recordAdvance({ resId, amount, months, mode = 'cash', ref = '', date = 
     });
   }
   const pay = recordPayment({ resId, amount, mode, ref, date, note, invIds: ids });
+  // the discount belongs to this entry, so that reversing it takes the discount back too
+  if (discount > 0) ids.forEach(id => { const inv = Store.get(id); if (inv && inv.discount > 0 && !inv.discountBy) Store.patch(id, { discountBy: pay.id }); });
   Store.patch(pay.id, { adv: { months, from: plan.yms[0], to: plan.yms[plan.yms.length - 1], discount, expected } });
   alog('advance', t('{a} advance from {n} for {m} months', { a: inr(amount), n: r.name, m: months }));
   return Store.get(pay.id);
@@ -6603,7 +6623,7 @@ function residentNoticeBoard(resId) {
   const generalNotices = Store.all('notice').filter(n => {
     if (!n.date) return false;
     return daysBetween(n.date, now) <= 30;
-  }).sort((a, b) => (b.pinned - a.pinned) || (b.date > a.date ? 1 : -1));
+  }).sort((a, b) => (b.pinned - a.pinned) || by('date', -1)(a, b));
 
   return { feeNotices, generalNotices };
 }
